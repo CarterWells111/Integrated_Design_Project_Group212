@@ -1,6 +1,6 @@
 # A/B interface contract - phase-1 draft
 
-These contracts are implemented by synthetic adapters and consumed by `Mission`. Software B and the electronics/mechanics leads still need to accept the real-hardware details. Inheritance from `interfaces.py` is optional; the method/return-value contracts are required.
+These contracts are consumed by `Mission`. Cargo and indicators now have portable controllers as well as synthetic adapters; real-hardware details still need acceptance by Software B and the electronics/mechanics leads. Inheritance from `interfaces.py` is optional; the method/return-value contracts are required.
 
 ## Ownership
 
@@ -42,6 +42,7 @@ Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)
 
 | Method | Meaning |
 | --- | --- |
+| `begin_inspection()` | Called once after navigation arrives at each pickup; discard previous-bay evidence and stale PICK permission. No actuator movement. |
 | `inspect()` | Return `EMPTY`, `N`, `S` or `UNKNOWN` promptly. The distinction between EMPTY and weak/uncertain magnetic data must be physically justified. |
 | `start(action)` | Begin one `PICK` or `DROP` action while idle, then return. |
 | `update()` | Return `RUNNING`, `DONE` or `ERROR`; no long waits. |
@@ -49,11 +50,15 @@ Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)
 
 Document what `DONE` confirms: a sensed limit, a tested movement sequence or another available observation. Never describe an unsensed grip as measured package confirmation. After `PICK/DONE`, A starts travel to the selected depot. Only `DROP/DONE` increments the software delivery count.
 
+`cargo.CargoController` implements this contract with calibrated `CargoRecognizer`, configured `ActionStep` sequences, an actuator command/poll/hold port and a separate package verifier. This implementation requires target feedback followed by fresh secured/released evidence; timers only fault. New pickup sessions reset partial classifications. See [A subsystems](A_SUBSYSTEMS.md) for low-level port contracts, calibration and guard configuration. The real mechanism is not yet selected.
+
 ## Indicators
 
 - `set_state(state, polarity)` records the new mission mode and optional `N`/`S` polarity.
 - `update()` is serviced each active mission tick, including waiting for start. Use it for non-blocking light timing when applicable.
 - `stop()` applies the clarified safe indication policy. The simulation records events; it does not choose unresolved physical amber-light behaviour.
+
+`indicators.StateIndicators` implements red=N / green=S with mutually exclusive outputs and non-blocking amber timing. An explicit `AmberPolicy` is required; no real course policy is selected. Stop latches, retains known polarity and applies a steady stopped amber choice because terminal missions are no longer serviced. `drivers.ports.IsolatedIndicatorOutputs` switches the old color off before enabling the new one, using caller-supplied outputs and explicit active levels. Actual isolation/initial pin levels remain electronics work.
 
 ## Clock and buttons
 
@@ -86,4 +91,4 @@ stateDiagram-v2
 
 The diagram shows representative stop/fault edges; **every nonterminal state** accepts stop and every adapter error/invalid status causes FAULT. An empty plan starts RETURN directly. Terminal states are DONE, STOPPED and FAULT, with no automatic restart.
 
-The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring, real sensing, grabber drivers and motion algorithms are later work.
+The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring, real sensing/actuator wiring and motion algorithms remain later work. The local cargo/indicator controllers can be exercised with synthetic low-level ports now.

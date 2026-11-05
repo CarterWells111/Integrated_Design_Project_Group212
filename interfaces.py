@@ -47,6 +47,10 @@ class Motion:
 class Cargo:
     """A's sensing/actuator interface; all methods must return promptly."""
 
+    def begin_inspection(self):
+        """Discard observations from previous pickup locations."""
+        raise NotImplementedError("cargo adapter is not configured")
+
     def inspect(self):
         raise NotImplementedError("cargo adapter is not configured")
 

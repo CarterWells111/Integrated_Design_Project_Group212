@@ -13,6 +13,10 @@
 - [x] 已从 Moodle 确认课程 PicoBot 基于 Raspberry Pi Pico W，并找到学校示例仓库。
 - [x] `navigation.py`：按路口、转弯反馈和到位事件执行逻辑路线，不需要手工输入路段长度或坐标。
 - [x] 已增加不同合成路段长度、路口去抖、丢线/分支异常及主任务集成测试。
+- [x] `cargo.py`：连续确认 N/S/空位，抓放按反馈分阶段执行，停止锁存且不自动释放。
+- [x] `indicators.py`：红绿互斥、非阻塞黄灯与显式策略；黄灯实机规则仍未定案。
+- [x] `drivers/ports.py`：可选 ADC/数字输入/隔离灯输出包装；不分配 GPIO。
+- [x] `tools/simulate_cargo.py`：用新控制模块演示两次交付、噪声、缺货、抓放失败与停止。接线、抓手机构和物理反馈仍未验证。
 
 这些完成项表示文档与桌面框架具备，不代表实车完成第一阶段。
 
@@ -24,8 +28,8 @@
 4. 在板上显式运行 `tools/probe_runtime.py`，读取固件与板卡信息。这个脚本不设置引脚、不驱动执行器；电脑运行结果不能当作板卡版本证据。
 5. 与电子负责人核对实际引脚表、供电、隔离和按钮电平。学校示例中的 GPIO 号先作为示例对照，确认后再配置。
 6. 对霍尔传感器记录无磁铁、N 极和 S 极的原始读数，并改变距离和方向。由测量确定基线、方向和不确定区间，同时明确如何判断“有无货物”。装到车上后再复测。
-7. 与机械负责人确定抓手动作和反馈；原型可用后验证动作范围、对齐/抓取条件和停止保持方式。将阻塞式示例改成 `start()` / `update()` 小步执行。
-8. 检查红/绿指示及运行灯。先向 demonstrator 澄清起点区域的黄灯规则，再写对应逻辑。
+7. 按 [A 子系统说明](A_SUBSYSTEMS.md) 与机械负责人确定抓手动作和反馈，填写逻辑动作映射；原型可用后验证动作范围、抓取/释放条件和停止保持方式。现有控制器已提供 `start()` / `update()` 小步执行。
+8. 检查红/绿指示及运行灯。向 demonstrator 澄清起点区域的黄灯规则后，显式配置实机 `AmberPolicy`；不要直接使用演示策略。
 9. 实机可用后校准线/背景、霍尔读数、抓手动作、停车与停止响应；在不同桌面和载货条件下验证。尺寸/质量等机械限制仍由整车设计满足，但不是程序启动前必须填写的尺寸表。
 
 ## A/B 的第一次同步会：约 20 分钟
@@ -59,6 +63,7 @@
 python -m unittest discover -s tests -v
 python -m tools.simulate
 python -m tools.simulate_navigation
+python -m tools.simulate_cargo
 python -m tools.simulate --scenario empty
 python -m tools.simulate --scenario unknown
 python -m tools.simulate --scenario stop

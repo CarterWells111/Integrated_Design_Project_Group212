@@ -4,11 +4,12 @@ Cambridge Engineering IDP, Michaelmas 2, 2026. We are building an autonomous gui
 
 The team currently has **two software developers**. This README records the course requirements, our proposed development setup, responsibilities and accelerated milestones.
 
-**Current status:** phase-1 software framework with desktop simulation and tests. No real GPIO, motors, grabber or sensors are driven by this code yet. Hardware bring-up and agreement with Software B remain open.
+**Current status:** mission/event-navigation framework plus A's calibrated cargo recognition, feedback-driven grab/drop controller and indicators, with desktop tests. No real GPIO, motors, grabber or sensors are driven by this code yet. Mechanism selection, hardware bring-up and agreement with Software B remain open.
 
 ## Start here: Software A, phase 1
 
 - [A's phase-1 checklist (Chinese)](docs/PHASE1.md)
+- [A's cargo, grabber and indicators: configuration and testing (Chinese)](docs/A_SUBSYSTEMS.md)
 - [Course/platform evidence and software constraints](docs/CONSTRAINTS.md)
 - [Sensor/event-driven adaptive navigation (Chinese)](docs/ADAPTIVE_NAVIGATION.md)
 - [A/B interface contract and state diagram](docs/INTERFACES.md)
@@ -20,9 +21,12 @@ From the repository root, with desktop Python 3 available:
 python -m unittest discover -s tests -v
 python -m tools.simulate
 python -m tools.simulate_navigation
+python -m tools.simulate_cargo
 ```
 
 The simulation covers two synthetic packages, N/S destination selection and return. It is not a physical trial. Additional scenarios: `--scenario empty`, `--scenario unknown`, `--scenario stop`, and `--scenario timeout` (the timeout demonstration intentionally exits with code 1).
+
+`tools.simulate_cargo` exercises the new A controllers using synthetic raw Hall/presence readings, actuator and held-cargo feedback. Its scenarios include `noise`, `empty`, `unknown`, `stop`, `stalled`, `no_feedback`, and `release_failed`; the last three intentionally fault and exit 1. Calibration bands, logical actuator targets and amber policy in this demonstration are fictitious. The real grabber type is not yet confirmed.
 
 `python main.py` displays a safe, hardware-disabled message. `tools/probe_runtime.py` can be explicitly run on the controller to inspect firmware without configuring pins. Do not automatically upload this entire development repository.
 
@@ -131,7 +135,7 @@ Real cargo/indicator and Motion adapters are later implementation work. `EventNa
 | `nav.start(target)` | Begin one route to an agreed target identifier while navigation is idle. |
 | `nav.update()` | Advance navigation without waiting for the entire journey; return `RUNNING`, `ARRIVED` or `ERROR`. |
 | `nav.stop()` | Command zero drive output and cancel the active route. |
-| `cargo.inspect()` | Return `EMPTY`, `N`, `S` or `UNKNOWN`, using confirmed sensing capabilities. |
+| `cargo.begin_inspection()` / `inspect()` | Reset previous-bay evidence, then return `EMPTY`, `N`, `S` or `UNKNOWN`, using confirmed sensing capabilities. |
 | `cargo.start(action)` | Begin an agreed `PICK` or `DROP` sequence while the grabber is idle. |
 | `cargo.update()` | Advance the sequence and return `RUNNING`, `DONE` or `ERROR` according to documented completion conditions. |
 | `cargo.stop()` | Cancel the sequence and place the actuator in its mechanically agreed safe state. |

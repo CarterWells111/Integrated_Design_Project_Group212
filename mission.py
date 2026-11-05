@@ -101,6 +101,7 @@ class Mission:
             self._fail("navigation reported " + str(status))
             return
         if self.state == self.GO_TO_PICKUP:
+            self.cargo.begin_inspection()
             self._inspect_count = 0
             self._inspect_since = None
             self._set_state(self.INSPECT, now)
@@ -144,7 +145,8 @@ class Mission:
         if status == RUNNING:
             return
         if status != DONE:
-            self._fail("cargo reported " + str(status))
+            detail = getattr(self.cargo, "error", None)
+            self._fail("cargo reported " + str(status) + (": " + detail if detail else ""))
             return
         if self.state == self.PICK:
             pickup = self.plan.pickups[self.pickup_index]
