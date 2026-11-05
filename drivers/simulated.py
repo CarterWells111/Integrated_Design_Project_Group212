@@ -43,6 +43,10 @@ class SimulatedCargo:
         self._remaining = None
         self._status = ERROR
 
+    def begin_inspection(self):
+        # Supplied classifications are already discrete synthetic events.
+        pass
+
     def inspect(self):
         self.inspect_calls += 1
         if self.readings:
