@@ -1,0 +1,89 @@
+# A/B interface contract - phase-1 draft
+
+These contracts are implemented by synthetic adapters and consumed by `Mission`. Software B and the electronics/mechanics leads still need to accept the real-hardware details. Inheritance from `interfaces.py` is optional; the method/return-value contracts are required.
+
+## Ownership
+
+| Module | Owner | Boundary |
+| --- | --- | --- |
+| `mission.py`, cargo/indicator adapters | A | Task order, classification, manipulation and supervisory stops/timeouts |
+| Navigation and motion adapters | B | Route execution, line following, alignment, stopping and parking |
+| Shared constants, configuration and interface changes | A + B | Agree changes together before integration |
+
+## Navigation
+
+| Method | Meaning |
+| --- | --- |
+| `start(target)` | Begin one route while idle. Must not wait until arrival. Target is a shared string identifier. |
+| `update()` | Return `RUNNING`, `ARRIVED` or `ERROR`. `ARRIVED` means the vehicle is stopped and aligned for the next operation. |
+| `stop()` | Promptly cancel the route and command zero drive; safe and repeatable when idle as well. |
+
+When the home target returns `ARRIVED`, parking must meet the full-start-box requirement. The mission has no independent positioning sensor to confirm this. Navigation retains arrival status until another route starts or it is stopped.
+
+No metric coordinates or manual field dimensions are required. A/B jointly define symbolic station locations, arrival directions and observable alignment/stop conditions. `ARRIVED` means physically stopped and ready for the next operation, rather than merely seeing any line or waiting a preset time. See [adaptive navigation](ADAPTIVE_NAVIGATION.md).
+
+A provides an ordered pickup list, home target and `(pickup, N/S) -> depot` mappings. B provides symbolic routes and actual sensing/steering. This preserves the upper/lower context when choosing a left/right depot. Demo route instructions are synthetic, not the actual table route.
+
+## Sensor-driven motion
+
+`navigation.EventNavigation` implements the Navigation contract using these methods on B's Motion adapter:
+
+| Method | Contract |
+| --- | --- |
+| `observe()` | Return `line_visible` (bool), `branches` (None or observed LEFT/STRAIGHT/RIGHT choices), `marker` (optional aligned-station event), and `blocked` (supported obstacle observation). |
+| `follow_line()` | Apply one bounded feedback-control update using current line readings. |
+| `begin_turn(direction)` | Start a junction maneuver or explicit UTURN, then return. |
+| `update_turn()` | Return RUNNING/DONE/ERROR from real turn/reacquisition feedback. |
+| `stop()` | Cancel motion and command zero outputs; safe to repeat. |
+
+Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)` steps. They are keyed by known start/destination states, including agreed arrival direction. No distance is stored. Junctions and markers are confirmed across observations; junction counting rearms after stable clearance. Only a physically justified final marker/alignment event produces ARRIVED.
+
+## Cargo
+
+| Method | Meaning |
+| --- | --- |
+| `inspect()` | Return `EMPTY`, `N`, `S` or `UNKNOWN` promptly. The distinction between EMPTY and weak/uncertain magnetic data must be physically justified. |
+| `start(action)` | Begin one `PICK` or `DROP` action while idle, then return. |
+| `update()` | Return `RUNNING`, `DONE` or `ERROR`; no long waits. |
+| `stop()` | Cancel progression and enter the mechanically agreed safe condition. Do not assume releasing a held package is safe. |
+
+Document what `DONE` confirms: a sensed limit, a tested movement sequence or another available observation. Never describe an unsensed grip as measured package confirmation. After `PICK/DONE`, A starts travel to the selected depot. Only `DROP/DONE` increments the software delivery count.
+
+## Indicators
+
+- `set_state(state, polarity)` records the new mission mode and optional `N`/`S` polarity.
+- `update()` is serviced each active mission tick, including waiting for start. Use it for non-blocking light timing when applicable.
+- `stop()` applies the clarified safe indication policy. The simulation records events; it does not choose unresolved physical amber-light behaviour.
+
+## Clock and buttons
+
+- Clock: `now_ms()`, `diff_ms(newer, older)`, `sleep_ms(duration)`. `timing.SystemClock` uses MicroPython ticks when available, otherwise a monotonic desktop clock.
+- Buttons: `read()` returns `(start_requested, stop_requested)`. The real adapter owns wiring, polarity and debounce. STOP overrides simultaneous START.
+- `main.run()` polls buttons, advances one mission step and sleeps for the configured short interval. It attempts mission shutdown on exceptions and keyboard interruption.
+- The 10 ms default poll interval is provisional. Measure stop latency and adapter duration on the actual robot.
+- The reusable `main.run()` has no metric-profile gate. Its actual use requires real adapters, verified start/stop and calibrated sensor/actuator behaviour; the default `main.py` still instantiates no hardware.
+
+## Lifecycle and errors
+
+```mermaid
+stateDiagram-v2
+    [*] --> WAIT_FOR_START
+    WAIT_FOR_START --> GO_TO_PICKUP: start
+    GO_TO_PICKUP --> INSPECT: arrived
+    INSPECT --> PICK: N or S
+    INSPECT --> GO_TO_PICKUP: empty / retries exhausted; next pickup
+    INSPECT --> RETURN: no pickups remain
+    PICK --> GO_TO_DEPOT: action done
+    GO_TO_DEPOT --> DROP: arrived
+    DROP --> GO_TO_PICKUP: done; more work
+    DROP --> RETURN: quota / pickup list complete
+    RETURN --> DONE: arrived and parked
+    WAIT_FOR_START --> STOPPED: stop
+    GO_TO_PICKUP --> STOPPED: stop
+    PICK --> STOPPED: stop
+    GO_TO_PICKUP --> FAULT: timeout / error
+```
+
+The diagram shows representative stop/fault edges; **every nonterminal state** accepts stop and every adapter error/invalid status causes FAULT. An empty plan starts RETURN directly. Terminal states are DONE, STOPPED and FAULT, with no automatic restart.
+
+The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring, real sensing, grabber drivers and motion algorithms are later work.
