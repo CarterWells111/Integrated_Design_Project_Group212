@@ -4,7 +4,29 @@ Cambridge Engineering IDP, Michaelmas 2, 2026. We are building an autonomous gui
 
 The team currently has **two software developers**. This README records the course requirements, our proposed development setup, responsibilities and accelerated milestones.
 
-**Current status:** documentation and planning. The modules below are proposed; robot functionality has not yet been verified in this repository. Check off tasks only after collecting the stated evidence.
+**Current status:** phase-1 software framework with desktop simulation and tests. No real GPIO, motors, grabber or sensors are driven by this code yet. Hardware bring-up and agreement with Software B remain open.
+
+## Start here: Software A, phase 1
+
+- [A's phase-1 checklist (Chinese)](docs/PHASE1.md)
+- [Course/platform evidence and software constraints](docs/CONSTRAINTS.md)
+- [Sensor/event-driven adaptive navigation (Chinese)](docs/ADAPTIVE_NAVIGATION.md)
+- [A/B interface contract and state diagram](docs/INTERFACES.md)
+- [Working status and verification](docs/STATUS.md)
+
+From the repository root, with desktop Python 3 available:
+
+```console
+python -m unittest discover -s tests -v
+python -m tools.simulate
+python -m tools.simulate_navigation
+```
+
+The simulation covers two synthetic packages, N/S destination selection and return. It is not a physical trial. Additional scenarios: `--scenario empty`, `--scenario unknown`, `--scenario stop`, and `--scenario timeout` (the timeout demonstration intentionally exits with code 1).
+
+`python main.py` displays a safe, hardware-disabled message. `tools/probe_runtime.py` can be explicitly run on the controller to inspect firmware without configuring pins. Do not automatically upload this entire development repository.
+
+Navigation does not require manual field dimensions or actual body-size inputs. The [event-driven navigator](docs/ADAPTIVE_NAVIGATION.md) follows symbolic junction/arrival events so the same logical route can tolerate varying segment lengths. The course tables share a layout; an arbitrary unknown topology would require additional recognition/exploration. Real sensor/steering adapters, alignment conditions and calibration remain necessary. Course body/mass limits remain mechanical design constraints.
 
 ## Course requirements
 
@@ -36,16 +58,16 @@ Design constraints that affect software testing:
 
 | Component | Recommended setup | Requirement status |
 | --- | --- | --- |
-| Robot runtime | The course-supplied MicroPython firmware and hardware support libraries | Language is mandatory; exact firmware and library versions need lab verification |
+| Robot runtime | Course PicoBot based on Raspberry Pi Pico W; MicroPython RP2 port | Platform confirmed from Moodle; installed firmware and required library versions need lab verification |
 | Editor and board console | [Thonny](https://thonny.org/) for an initial MicroPython connection, REPL access and file transfer | Team recommendation; confirm compatibility with the supplied controller |
-| Alternative editor | VS Code or another preferred editor, with a verified board-transfer/REPL workflow | Optional |
+| Alternative editor | VS Code with the optional Python/Pylance/MicroPico recommendations in `.vscode/extensions.json`, or another preferred editor | School examples include VS Code configuration; actual board transfer/REPL must be verified |
 | Version control | Git and this shared GitHub repository | Team workflow |
 | Laptop-only tests | CPython 3 for hardware-independent logic, using fake hardware inputs | Optional; desktop success does not establish MicroPython or hardware compatibility |
 | Command-line device access | [mpremote](https://docs.micropython.org/en/latest/reference/mpremote.html), if compatible with the supplied controller | Optional development tool, not needed for autonomous operation |
 
 MicroPython has a smaller library and implementation differences from CPython. Use the documentation for the actual installed firmware; do not assume desktop Python packages or syntax are available on the robot. See the [official compatibility documentation](https://docs.micropython.org/en/latest/genrst/).
 
-The supplied documents do **not** establish an exact firmware release, controller revision, GPIO map, sensor API, IDE version or third-party dependency list. Confirm these from the hardware, Moodle specifications and course examples before selecting drivers or changing firmware.
+Moodle's **Getting Started - Software Pico** page explicitly identifies Raspberry Pi Pico W as the PicoBot's base. The linked [Cambridge Engineering example repository](https://github.com/CambridgeEngineering/PartIB-Integrated-Design-Project) contains component examples, optional VS Code/MicroPico configuration and sensor libraries. The installed firmware release, carrier revision and our actual GPIO wiring still need verification. Example pin values are not a confirmed vehicle pin map. See the [source findings and constraints](docs/CONSTRAINTS.md) before selecting drivers or changing firmware.
 
 ### First connection checklist
 
@@ -83,24 +105,26 @@ Joint hardware interfaces:
 - Both + electronics lead: supply, isolation, pinout, signal polarity, buttons and available sensor feedback.
 - Agree handover dates for a drivable chassis, usable grabber and stable wiring. Full-delivery milestones depend on these assemblies being available.
 
-## Proposed software structure and interfaces
+## Software structure and interfaces
 
-This is a proposed layout, not a list of files already implemented:
+The phase-1 framework currently contains:
 
 ```text
-main.py          # Startup, shared stop handling and cooperative control loop
-mission.py       # Overall task states and next-task selection
-cargo.py         # Package inspection and non-blocking grabber sequences
-indicators.py    # Polarity and operating-light behaviour
-navigation.py    # Target-to-target routes, node tracking and arrival
-motion.py        # Line following, turns, motor commands and recovery
-config.py        # Confirmed pin assignments, calibration and tuning values
-drivers/         # Hardware-specific adapters and required support code
-tests/           # Pure-logic checks and explicit hardware test routines
-docs/            # Wiring, route map, flowcharts and test records
+main.py               # Safe default entry point; reusable cooperative loop
+mission.py            # Overall task states, bounded retries, stops and timeouts
+interfaces.py         # Shared A/B method contracts and status constants
+config.py             # Plan/limits; hardware pin map remains unconfigured
+timing.py             # MicroPython tick timing and desktop fallback
+navigation.py         # Sensor-event execution of symbolic routes; no metric map
+drivers/simulated.py  # Synthetic navigation, cargo and indicator adapters
+tools/simulate.py     # Desktop scenarios; no physical hardware
+tools/simulate_navigation.py # Same logical route with different event spacing
+tools/probe_runtime.py # Explicit runtime inspection; no GPIO/PWM setup
+tests/                # Desktop behaviour and shutdown tests
+docs/                 # Constraints, A checklist, interface/state diagram, status
 ```
 
-Agree these contracts before parallel development; the names below are proposed APIs:
+Real cargo/indicator and Motion adapters are later implementation work. `EventNavigation` already implements the navigation contract over B's sensor/steering interface. Confirm the [interface draft](docs/INTERFACES.md) together before hardware integration.
 
 | Interface | Contract |
 | --- | --- |
@@ -111,6 +135,7 @@ Agree these contracts before parallel development; the names below are proposed 
 | `cargo.start(action)` | Begin an agreed `PICK` or `DROP` sequence while the grabber is idle. |
 | `cargo.update()` | Advance the sequence and return `RUNNING`, `DONE` or `ERROR` according to documented completion conditions. |
 | `cargo.stop()` | Cancel the sequence and place the actuator in its mechanically agreed safe state. |
+| `indicators.set_state(state, polarity)` / `update()` / `stop()` | Record the mission mode, service non-blocking indication and apply the clarified stop policy. |
 
 Mission A selects destinations; navigation B determines how to reach them. Keep motor output ownership inside the motion module. Both owners use the same target identifiers, status values, stop handling and configuration.
 
@@ -118,9 +143,11 @@ The initial mission flow is:
 
 ```text
 WAIT_FOR_START -> GO_TO_PICKUP -> INSPECT -> PICK
-              -> GO_TO_DEPOT -> DROP -> SELECT_NEXT
-              -> next pickup, or RETURN -> PARK -> DONE
+              -> GO_TO_DEPOT -> DROP -> choose next target
+              -> next pickup, or RETURN -> DONE
 ```
+
+Navigation's arrival at home includes stopping fully within the start box; a separate PARK state is not used by this framework.
 
 Determine the inspection position from actual magnetic-sensor performance. Empty locations, uncertain polarity, lost lines, route timeouts and failed action sequences need explicit outcomes and bounded retries. Define what the available sensors can actually confirm; an actuator command alone is not proof that a package was collected.
 
@@ -130,6 +157,8 @@ Every active state must service stop requests. Use incremental updates and elaps
 
 These are **team targets, not additional course deadlines**. Dates are in 2026, Europe/London. All checkboxes start unchecked; no completion is implied.
 
+The original hardware milestones below remain unchecked. Completed framework preparation and pending physical checks are tracked separately in [PHASE1.md](docs/PHASE1.md).
+
 ### Phase 1: environment and component bring-up - by 6 November
 
 - [ ] A: agree mission states, target/status identifiers and module interfaces with B.
@@ -137,8 +166,9 @@ These are **team targets, not additional course deadlines**. Dates are in 2026, 
 - [ ] B: verify motor direction, raw line readings, basic movement and stopping on the practice chassis.
 - [ ] Both + electronics lead: confirm firmware, required libraries, pinout, isolation and programming connection.
 - [ ] Both: create a shared task list and record chassis/grabber/wiring handover dates.
+- [ ] A/B: agree the logical junction/station sequence and the real observations that identify branches, turns and arrival; no metric field map is required.
 
-**Acceptance:** repeatable component checks and a documented working development connection, with start/stop behaviour demonstrated.
+**Acceptance:** repeatable component checks and a documented working development connection, with start/stop behaviour demonstrated; agreed event/target contracts and a simulated logical route. Real sensor/actuator behaviour is verified on the available hardware.
 
 ### Phase 2: navigation and cargo working together - by 10 November
 
@@ -152,6 +182,7 @@ These are **team targets, not additional course deadlines**. Dates are in 2026, 
 ### Phase 3: own chassis and first autonomous delivery - by 13 November
 
 - [ ] B + chassis lead: move line following/navigation to the team's own chassis and calibrate it.
+- [ ] A/B: tune real line/branch recognition, feedback turns, stopping and grabber alignment on this chassis; mechanics checks fit and package handling against course limits.
 - [ ] A + grabber lead: integrate inspection, pickup, delivery selection and unloading.
 - [ ] Both: complete one autonomous correct delivery with the actual mechanism, subject to hardware availability.
 - [ ] Both: repeat the required line-following route five times and record results; target five consecutive successes.
@@ -222,7 +253,7 @@ The introductory lecture assessment table contains a conflicting first-competiti
 
 ## Clarifications needed before implementation
 
-- [ ] Confirm controller model/revision, installed firmware and supplied support-library versions.
+- [ ] Verify the actual PicoBot/carrier revision, installed firmware and needed support-library versions against the course's confirmed Pico W platform.
 - [ ] Confirm sensor models, pin assignments, signal levels/polarity, actuator limits and available feedback.
 - [ ] Resolve yellow/amber-light behaviour with a demonstrator: task page 4 says it must show whenever powered, while the scoring table on page 5 requires it off in the start area.
 - [ ] Confirm the pickup/depot node map and any task-rule updates in Moodle.
@@ -233,6 +264,7 @@ Course requirements and dates were checked against the supplied documents on 5 N
 
 - **IDP Task M2.pdf**, M2 2026: task and constraints (pages 1-3), documentation/autonomy/competition/hand-in (page 4), scoring (page 5).
 - **Integrated Design Project (IDP)_M2_5Nov2026.pdf**: practice chassis and tests (page 5), mentor deliverables (page 14), software language/IDE/connection rules (page 28).
+- Moodle's Getting Started - Software Pico / Micro python, Getting your project started, and Data Sheets and Useful Links pages; [official course examples](https://github.com/CambridgeEngineering/PartIB-Integrated-Design-Project).
 
 The source PDFs are course materials held outside this repository. Consult Moodle for the authoritative copies and clarifications.
 

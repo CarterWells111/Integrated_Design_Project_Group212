@@ -1,0 +1,28 @@
+# Project working rules
+
+## Scope and ownership
+
+- Software A owns the mission state machine, cargo handling, indicators and integration.
+- Software B owns motion, line following, routes, arrival and parking.
+- Read `docs/STATUS.md`, `docs/CONSTRAINTS.md` and `docs/INTERFACES.md` before changing behaviour.
+- Keep changes local until the user explicitly requests a remote update. Do not push, open PRs or change GitHub settings as part of local development.
+
+## Runtime and hardware
+
+- Robot-facing modules must use portable MicroPython syntax and supported libraries. Keep CPython-only tooling under `tools/` and `tests/`.
+- Do not guess a controller revision, firmware, pin map, sensor API, actuator limit or motor polarity. The supplied board/support libraries must be checked first.
+- Importing modules and running `main.py` must not move hardware. Phase 1 has no real hardware backend.
+- Keep hardware operations behind the interfaces; motion owns drive outputs. Hardware adapters must return promptly so stop requests can be serviced.
+- Stop is latched for the current mission. No automatic restart after STOPPED or FAULT.
+- Timeouts and uncertain readings must have bounded outcomes. Use clock differences compatible with MicroPython tick wraparound.
+- Read `docs/ADAPTIVE_NAVIGATION.md` before changing navigation. Use line/junction/alignment observations and symbolic routes, without mandatory metric maps or actual vehicle dimensions.
+- Course size/mass limits remain mechanical constraints, not runtime dimensions. Do not reintroduce a required field-survey/profile gate.
+- A successful navigation/turn/arrival requires observable feedback; elapsed time may trigger an error but must not fabricate arrival. Keep actual sensor/actuator calibration and real hardware tests separate from synthetic observations.
+- Keep course requirements distinct from provisional team choices. Do not silently resolve unclear rules, including the amber-light start-area conflict.
+
+## Verification and records
+
+- Run `python -m unittest discover -s tests -v` and `python -m tools.simulate` after changes to the framework.
+- Add focused checks for changed mission behaviour and fault/stop paths. Do not claim simulation establishes physical or firmware compatibility.
+- Record the result and next steps in `docs/STATUS.md`; leave hardware checkboxes unchecked until physical evidence exists.
+- Do not commit credentials, local serial-device identifiers, downloaded course PDFs or personal data. Keep machine-specific details under ignored `local/` if needed.

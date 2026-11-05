@@ -1,0 +1,71 @@
+"""Shared A/B contracts. Importing this module never configures hardware."""
+
+RUNNING = "RUNNING"
+ARRIVED = "ARRIVED"
+DONE = "DONE"
+ERROR = "ERROR"
+EMPTY = "EMPTY"
+NORTH = "N"
+SOUTH = "S"
+UNKNOWN = "UNKNOWN"
+PICK = "PICK"
+DROP = "DROP"
+
+
+class Navigation:
+    """B's non-blocking navigation interface; arrival includes stopping."""
+
+    def start(self, target):
+        raise NotImplementedError("navigation adapter is not configured")
+
+    def update(self):
+        raise NotImplementedError("navigation adapter is not configured")
+
+    def stop(self):
+        raise NotImplementedError("navigation adapter is not configured")
+
+
+class Motion:
+    """B's hardware-facing sensor and closed-loop motion port."""
+
+    def observe(self):
+        raise NotImplementedError("motion observation adapter is not configured")
+
+    def follow_line(self):
+        raise NotImplementedError("line-following adapter is not configured")
+
+    def begin_turn(self, direction):
+        raise NotImplementedError("turn adapter is not configured")
+
+    def update_turn(self):
+        raise NotImplementedError("turn adapter is not configured")
+
+    def stop(self):
+        raise NotImplementedError("motion adapter is not configured")
+
+
+class Cargo:
+    """A's sensing/actuator interface; all methods must return promptly."""
+
+    def inspect(self):
+        raise NotImplementedError("cargo adapter is not configured")
+
+    def start(self, action):
+        raise NotImplementedError("cargo adapter is not configured")
+
+    def update(self):
+        raise NotImplementedError("cargo adapter is not configured")
+
+    def stop(self):
+        raise NotImplementedError("cargo adapter is not configured")
+
+
+class Indicators:
+    def set_state(self, state, polarity):
+        raise NotImplementedError("indicator adapter is not configured")
+
+    def update(self):
+        raise NotImplementedError("indicator adapter is not configured")
+
+    def stop(self):
+        raise NotImplementedError("indicator adapter is not configured")
