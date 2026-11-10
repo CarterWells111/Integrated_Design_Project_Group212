@@ -1,76 +1,41 @@
-# 第一阶段：A 的开工清单
+# Hardware bring-up checklist
 
-你负责主任务流程、货物处理和软件集成。当前目标是先写好不依赖场地尺寸的代码框架：用传感器事件推进导航，用逻辑路口和站点描述路线。车辆尚未制造，硬件读取和动作适配器在实际接线/机构明确后接入。
+Use this checklist to bring the software onto the robot. See [software progress](STATUS.md) for implementation progress, [constraints](CONSTRAINTS.md) for course requirements, and the [interface contract](INTERFACES.md) for adapter behaviour. Leave each item open until there is physical evidence.
 
-## 本地已经具备的框架
+## Controller and electrical setup
 
-- [x] `AGENTS.md`：约定 MicroPython、职责边界、停止规则和本地开发范围。
-- [x] `docs/CONSTRAINTS.md`：区分课程硬性要求、学校示例、团队暂定参数和待确认项。
-- [x] `docs/INTERFACES.md`：规定导航、抓取、指示灯、时钟和按钮接口。
-- [x] `mission.py`：用模拟接口验证启动、取货、识别、送货、返回和停止/异常状态。
-- [x] `main.py`：提供持续检查按钮的运行循环；默认入口不驱动硬件。
-- [x] `tools/simulate.py`：电脑上可以演示 N/S、空货位、不确定读数、停止和超时。
-- [x] 已从 Moodle 确认课程 PicoBot 基于 Raspberry Pi Pico W，并找到学校示例仓库。
-- [x] `navigation.py`：按路口、转弯反馈和到位事件执行逻辑路线，不需要手工输入路段长度或坐标。
-- [x] 已增加不同合成路段长度、路口去抖、丢线/分支异常及主任务集成测试。
-- [x] `cargo.py`：连续确认 N/S/空位，抓放按反馈分阶段执行，停止锁存且不自动释放。
-- [x] `indicators.py`：红绿互斥、非阻塞黄灯与显式策略；黄灯实机规则仍未定案。
-- [x] `drivers/ports.py`：可选 ADC/数字输入/隔离灯输出包装；不分配 GPIO。
-- [x] `tools/simulate_cargo.py`：用新控制模块演示两次交付、噪声、缺货、抓放失败与停止。接线、抓手机构和物理反馈仍未验证。
+- [ ] Verify the actual controller and carrier revision, installed MicroPython firmware and required course libraries. Run `tools/probe_runtime.py` explicitly on the controller to inspect the runtime without configuring pins or energising outputs. Use the controller result as firmware evidence.
+- [ ] Verify power, signal voltage, electrical isolation, GPIO assignments, initial output levels and button polarity. Use the actual wiring diagram to confirm any pin numbers from course examples.
+- [ ] Verify the motor directions, zero drive behaviour and accessible start and stop inputs. Measure stop response while waiting, moving and operating the grabber.
+- [ ] Verify red and green indication and the isolated light outputs. Clarify the amber start-area rule with a demonstrator, then set the physical `AmberPolicy` explicitly.
 
-这些完成项表示文档与桌面框架具备，不代表实车完成第一阶段。
+## Motion and route feedback
 
-## 你接下来按顺序做
+- [ ] Confirm the symbolic IDs and arrival headings for home, pickups and depots. Record directed junction and station sequences and verify the available branch, turn and alignment observations. Keep the upper and lower destination mappings distinct. See [event-driven navigation](ADAPTIVE_NAVIGATION.md).
+- [ ] Record raw line and background readings, calibrate the fitted sensors, and verify line following, stable junction recognition and correct turn exits. Confirm that pickup alignment still works when the bay is empty. See the [motion guide](MOTION.md).
+- [ ] Verify standstill and alignment at each handoff and evidence that the whole robot is inside the start box at the end. Test different tables, loaded motion and ramps. Record practice chassis settings separately and revalidate on the final chassis.
 
-1. 阅读 [自适应导航方案](ADAPTIVE_NAVIGATION.md)，与 B 约定 home、各取货位、仓库的逻辑名称与到达方向，以及沿途路口需要左转/右转/直行的序列。无需量每段距离。
-2. 与 B 确认真实传感器如何产生线、可用分支、转弯完成和站点对齐事件。没有货物时也要能识别取货位；不要只用“发现方块”当到站条件。
-3. 你维护主状态机、N/S 目的地映射、货物/指示灯接口；B 实现 Motion 接口中的循迹、路口识别和反馈转弯。使用模拟读数并行开发，先跑通事件流程。
-4. 在板上显式运行 `tools/probe_runtime.py`，读取固件与板卡信息。这个脚本不设置引脚、不驱动执行器；电脑运行结果不能当作板卡版本证据。
-5. 与电子负责人核对实际引脚表、供电、隔离和按钮电平。学校示例中的 GPIO 号先作为示例对照，确认后再配置。
-6. 对霍尔传感器记录无磁铁、N 极和 S 极的原始读数，并改变距离和方向。由测量确定基线、方向和不确定区间，同时明确如何判断“有无货物”。装到车上后再复测。
-7. 按 [A 子系统说明](A_SUBSYSTEMS.md) 与机械负责人确定抓手动作和反馈，填写逻辑动作映射；原型可用后验证动作范围、抓取/释放条件和停止保持方式。现有控制器已提供 `start()` / `update()` 小步执行。
-8. 检查红/绿指示及运行灯。向 demonstrator 澄清起点区域的黄灯规则后，显式配置实机 `AmberPolicy`；不要直接使用演示策略。
-9. 实机可用后校准线/背景、霍尔读数、抓手动作、停车与停止响应；在不同桌面和载货条件下验证。尺寸/质量等机械限制仍由整车设计满足，但不是程序启动前必须填写的尺寸表。
+## Cargo and integrated operation
 
-## A/B 的第一次同步会：约 20 分钟
+- [ ] Record raw Hall readings for no magnet, N and S at different distances and orientations. Establish polarity bands, the uncertain region and an independent package presence signal. Repeat calibration after installation.
+- [ ] Verify the grabber's safe travel, actuator targets, completion feedback and safe holding on stop. Verify reliable grip and release evidence, including live grip during travel and before unloading. See the [cargo guide](CARGO.md).
+- [ ] Confirm the chassis, grabber and stable wiring are available for integrated testing. Verify pickup, loaded travel, unloading and parking, including stop and fault paths. Apply the course size, mass and lift limits to the physical design.
 
-- A 展示默认模拟流程，B 核对 `nav.start/update/stop` 的实现边界。
-- 一起命名实际取货点、仓库、起点；保留上下层区别。
-- 明确哪种传感器事件对应哪个站点/路口；如果现有硬件不能可靠区分，先解决可观察性再补逻辑，不伪造识别能力。
-- B 明确 ARRIVED 的停车/对齐含义；A 明确货物动作 DONE 的证据。
-- 约定每天一段整车使用时间，以及引脚、路线或接口变更如何通知对方。
+## Local verification and board entry
 
-## 第一阶段实机验收：目前全部待验证
-
-- [ ] 已共同确定逻辑路线、站点名称/方向和真实事件来源，不依赖公制场地图。
-- [ ] A/B 已共同接受接口草案，实际目标编号已经约定。
-- [ ] 已核对实际板卡/载板版本、固件和所需课程库。
-- [ ] 已核对电压、隔离电路、引脚表及按钮电平。
-- [ ] 霍尔原始读数、N/S 标定和有无货物判定有实际记录。
-- [ ] 抓手安全范围、动作完成条件及停止动作已与机械负责人验证。
-- [ ] 指示灯符合课程规则，黄灯冲突已有明确答复。
-- [ ] B 已验证电机方向、循迹原始读数、基本移动与停止。
-- [ ] 启停在等待、移动、抓取过程中均经过实机验证。
-- [ ] 已约定底盘、抓手和稳定接线的交付时间。
-
-原型制造后继续验证闭环循迹、路口识别、反馈转弯、无货也可识别的站点对齐、抓取、停止和载货坡道。若使用练习底盘，其控制参数单独标记；换自制车后重新验证相关行为。
-
-## 本地运行
-
-在项目目录打开终端：
+From the repository root, run the test suite and desktop demos.
 
 ```powershell
 python -m unittest discover -s tests -v
 python -m tools.simulate
 python -m tools.simulate_navigation
 python -m tools.simulate_cargo
+python -m tools.simulate_motion
 python -m tools.simulate --scenario empty
 python -m tools.simulate --scenario unknown
 python -m tools.simulate --scenario stop
 ```
 
-`python -m tools.simulate --scenario timeout` 用于演示 FAULT，预期退出码为 1。其他上述场景正常结束，仍然全部属于合成输入的电脑模拟。
+`python -m tools.simulate --scenario timeout` exercises the fault path and exits with code 1. These demos use synthetic inputs. `python main.py` displays the hardware-disabled message. The [16 November line test](../line_test_1116/README.md) documents its separate board entry and allowlisted upload. Avoid syncing the entire development directory to the controller.
 
-`python main.py` 只显示硬件尚未启用的提示。真实适配器和板上入口在接线/传感器/执行器行为确认后实现；不要求先填写场地尺寸。不要把整个开发目录自动同步到板上。
-
-VS Code 可使用仓库中的扩展建议。学校示例推荐的 MicroPico 用于连接 Pico；安装和连接状态仍需在你的电脑/控制板上确认。本次没有安装扩展、刷固件或向控制板传输程序。
+The repository includes optional VS Code extensions. The course examples recommend MicroPico for Pico connection. Verify the editor connection and board REPL on the actual controller before transfer.

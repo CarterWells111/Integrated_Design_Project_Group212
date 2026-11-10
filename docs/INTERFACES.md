@@ -1,14 +1,6 @@
-# A/B interface contract - phase-1 draft
+# Software interface contract
 
 These contracts are consumed by `Mission`. Cargo, indicators and motion have portable controllers exercised with synthetic inputs. Real hardware details still need agreement with the electronics and mechanics leads. Inheritance from `interfaces.py` is optional. The method and return value contracts apply to all adapters.
-
-## Ownership
-
-| Module | Owner | Boundary |
-| --- | --- | --- |
-| `mission.py`, cargo/indicator adapters | A | Task order, classification, manipulation and supervisory stops/timeouts |
-| Navigation and motion adapters | B | Route execution, line following, alignment, stopping and parking |
-| Shared constants, configuration and interface changes | A + B | Agree changes together before integration |
 
 ## Navigation
 
@@ -20,13 +12,13 @@ These contracts are consumed by `Mission`. Cargo, indicators and motion have por
 
 When the home target returns `ARRIVED`, parking must meet the full-start-box requirement. The mission has no independent positioning sensor to confirm this. Navigation retains arrival status until another route starts or it is stopped.
 
-No metric coordinates or manual field dimensions are required. A/B jointly define symbolic station locations, arrival directions and observable alignment/stop conditions. `ARRIVED` means physically stopped and ready for the next operation, rather than merely seeing any line or waiting a preset time. See [adaptive navigation](ADAPTIVE_NAVIGATION.md).
+No metric coordinates or manual field dimensions are required. Route configuration defines symbolic station locations, arrival directions and observable alignment and stop conditions. `ARRIVED` means physically stopped and ready for the next operation, rather than merely seeing any line or waiting a preset time. See [adaptive navigation](ADAPTIVE_NAVIGATION.md).
 
-A provides an ordered pickup list, home target and `(pickup, N/S) -> depot` mappings. B provides symbolic routes and actual sensing/steering. This preserves the upper/lower context when choosing a left/right depot. Demo route instructions are synthetic, not the actual table route.
+The mission plan defines an ordered pickup list, the home target and `(pickup, N/S) -> depot` mappings. Navigation uses symbolic routes and reads feedback from motion. This preserves the upper/lower context when choosing a left/right depot. Demo route instructions are synthetic, not the actual table route.
 
 ## Sensor-driven motion
 
-`navigation.EventNavigation` implements the Navigation contract using these methods on B's Motion adapter:
+`navigation.EventNavigation` implements the Navigation contract using these methods on the Motion adapter:
 
 | Method | Contract |
 | --- | --- |
@@ -38,7 +30,11 @@ A provides an ordered pickup list, home target and `(pickup, N/S) -> depot` mapp
 
 Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)` steps. They are keyed by known start/destination states, including agreed arrival direction. No distance is stored. Junctions and markers are confirmed across observations; junction counting rearms after stable clearance. Only a physically justified final marker/alignment event produces ARRIVED.
 
-With `stationary` feedback, navigation commands zero on the first marker candidate and counts subsequent stationary observations while the marker persists. Legacy adapters that omit `stationary` supply a marker that already establishes a stopped pose. `LineMotion` qualifies its home marker with full parking evidence and always provides stationary feedback. Navigation checks that routes to the parking target end at that marker. The parking target defaults to `initial_location` and can be set to `plan.home` when starting at another pose. See [B subsystems](B_SUBSYSTEMS.md) for sensor, drive and route configuration.
+`(CHECKED_JUNCTION, (direction, branches))` also checks the observed outgoing branch set before starting a turn. The 16 November test uses it for the diagram's elbows, merges and pass-through junctions. At the final parking marker, `LineMotion` can provide `parking_approach` from an aligned home observation before full entry. A verified straight continuation through the box junction can then proceed at approach speed. Arrival still requires the full parking marker and stationary samples.
+
+`(OPTIONAL_JUNCTION, (STRAIGHT, branches))` is valid only as the first step, immediately before a `CHECKED_JUNCTION` with a different branch set. It arms detection from the first observation to support starting on a junction. A confirmed first junction selects either the optional crossing or the next checked turn. An unrelated signature faults. This supports departure before, on or past the start-box T without a timed skip. Compiled routes are revalidated after combining legs.
+
+With `stationary` feedback, navigation commands zero on the first marker candidate and counts subsequent stationary observations while the marker persists. Legacy adapters that omit `stationary` supply a marker that already establishes a stopped pose. `LineMotion` qualifies its home marker with full parking evidence and always provides stationary feedback. Navigation checks that routes to the parking target end at that marker. The parking target defaults to `initial_location` and can be set to `plan.home` when starting at another pose. See [Motion](MOTION.md) for sensor, drive and route configuration.
 
 ## Cargo
 
@@ -51,9 +47,9 @@ With `stationary` feedback, navigation commands zero on the first marker candida
 | `update()` | Return `RUNNING`, `DONE` or `ERROR`; no long waits. |
 | `stop()` | Cancel progression and enter the mechanically agreed safe condition. Do not assume releasing a held package is safe. |
 
-After `PICK/DONE`, A starts travel to the selected depot. Before each loaded navigation update, A checks live holding evidence. Confirmed loss, unavailable feedback or an invalid sample faults the mission and stops navigation before another drive update. At arrival, `DROP` requires a fresh successful holding check. Only `DROP/DONE` increments the software delivery count. Earlier completed deliveries retain their count on a fault.
+After `PICK/DONE`, the mission starts travel to the selected depot. Before each loaded navigation update, it checks live holding evidence. Confirmed loss, unavailable feedback or an invalid sample faults the mission and stops navigation before another drive update. At arrival, `DROP` requires a fresh successful holding check. Only `DROP/DONE` increments the software delivery count. Earlier completed deliveries retain their count on a fault.
 
-`cargo.CargoController` implements this contract with calibrated `CargoRecognizer`, configured `ActionStep` sequences, an actuator command/poll/hold port and a separate package verifier. This implementation requires target feedback followed by fresh secured/released evidence; timers only fault. New pickup sessions reset partial classifications. See [A subsystems](A_SUBSYSTEMS.md) for low-level port contracts, calibration and guard configuration. The real mechanism is not yet selected.
+`cargo.CargoController` implements this contract with calibrated `CargoRecognizer`, configured `ActionStep` sequences, an actuator command/poll/hold port and a separate package verifier. This implementation requires target feedback followed by fresh secured/released evidence; timers only fault. New pickup sessions reset partial classifications. See [Cargo](CARGO.md) for low-level port contracts, calibration and guard configuration. The real mechanism is not yet selected.
 
 ## Indicators
 
@@ -94,4 +90,4 @@ stateDiagram-v2
 
 The diagram shows representative stop/fault edges; **every nonterminal state** accepts stop and every adapter error/invalid status causes FAULT. An empty plan starts RETURN directly. Terminal states are DONE, STOPPED and FAULT, with no automatic restart.
 
-The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring and real sensing/actuator wiring remain later work. A and B can run together with synthetic low-level ports.
+The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring and real sensing/actuator wiring remain later work. The mission, motion and cargo controllers run together in desktop tests with synthetic ports.

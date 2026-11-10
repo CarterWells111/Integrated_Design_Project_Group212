@@ -41,7 +41,7 @@ Moodle's data-sheet folder lists DRV5055-Q1 Hall-sensor information, TSOP4838 IR
 
 - The mission owns *what to do next*. Navigation owns routes and arrival; motion owns drive outputs. Cargo owns sensing and manipulator actions.
 - All adapter calls are non-blocking/bounded. Do not copy long `sleep()` demonstrations or unlimited loops into adapter methods.
-- `main.py` and imports do not initialise real outputs. Phase 1 has no hardware adapter factory or automatic board execution.
+- The repository-root `main.py` and module imports leave hardware disabled. The separate [line-test board entry](../line_test_1116/README.md) requires explicit, verified hardware configuration.
 - A stop request takes priority over start, cancels active work and latches STOPPED. FAULT also latches. Resume requires a deliberate new mission after checking robot/package state.
 - Attempt navigation, cargo and indicator shutdown independently. A failed stop call is reported as FAULT; software cannot prove the physical output stopped.
 - Retry uncertain magnetic readings a bounded number of times, then skip that pickup. Invalid protocol values or adapter errors cause FAULT.
