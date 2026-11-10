@@ -1,4 +1,4 @@
-"""Software A's cooperative mission framework; no hardware imports."""
+"""Cooperative mission controller with no hardware imports."""
 
 from config import Limits
 from interfaces import ARRIVED, DONE, DROP, EMPTY, ERROR, NORTH, PICK, RUNNING, SOUTH, UNKNOWN

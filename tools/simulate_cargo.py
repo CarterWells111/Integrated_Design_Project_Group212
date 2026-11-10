@@ -1,4 +1,4 @@
-"""Exercise A's real control logic using synthetic low-level observations."""
+"""Exercise cargo control with synthetic sensor and actuator feedback."""
 
 from cargo import ActionStep, CargoController, CargoRecognizer, PackageVerifier, PolarityBands
 from config import Limits, MissionPlan

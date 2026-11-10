@@ -1,4 +1,4 @@
-"""Shared A/B contracts. Importing this module never configures hardware."""
+"""Shared software contracts. Importing this module never configures hardware."""
 
 RUNNING = "RUNNING"
 ARRIVED = "ARRIVED"
@@ -13,7 +13,7 @@ DROP = "DROP"
 
 
 class Navigation:
-    """B's non-blocking navigation interface; arrival includes stopping."""
+    """Non-blocking navigation interface. Arrival includes stopping."""
 
     def start(self, target):
         raise NotImplementedError("navigation adapter is not configured")
@@ -26,7 +26,7 @@ class Navigation:
 
 
 class Motion:
-    """B's hardware-facing sensor and closed-loop motion port."""
+    """Hardware-facing sensor and closed-loop motion port."""
 
     def observe(self):
         raise NotImplementedError("motion observation adapter is not configured")
@@ -45,7 +45,7 @@ class Motion:
 
 
 class Cargo:
-    """A's sensing/actuator interface; all methods must return promptly."""
+    """Cargo sensing and actuator interface. All methods must return promptly."""
 
     def begin_inspection(self):
         """Discard observations from previous pickup locations."""

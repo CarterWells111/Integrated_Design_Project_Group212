@@ -1,94 +1,51 @@
-# 不依赖场地尺寸的事件导航
+# Event-driven navigation
 
-当前目标：代码根据传感器读数循迹，在路口选择分支，通过可观察的到位/对齐事件结束行驶。软件不要求人工输入桌面长宽、路段厘米数或车体实际尺寸。
+The robot follows the line, selects branches at observed junctions, and stops when sensors confirm alignment at the destination. Route configuration requires symbolic poses and events. Segment lengths, table dimensions and vehicle dimensions are unnecessary for route execution. The same route can run on tables with the same topology and different segment lengths or surfaces. An unfamiliar topology would require additional node identification and exploration.
 
-适用范围是课程中布局相同、长度/表面/线条存在差异的桌面。完全不同的未知路网需要额外的节点识别、探索和定位；当前程序不声称能仅凭一条线判断任意仓库在哪里。
+`Mission` selects the next target, including polarity-specific depots. `EventNavigation` executes the route and reports arrival or failure. `LineMotion` interprets calibrated inputs and controls the wheels. See the [interface contract](INTERFACES.md) and [motion guide](MOTION.md).
 
-## 三层职责
+## Configure routes and headings
 
-| 层 | 负责什么 | 当前状态 |
-| --- | --- | --- |
-| A：`mission.py` | 取哪件、识别 N/S、送哪个目标、抓取/卸货及返回 | 可用模拟接口测试 |
-| A/B：`navigation.EventNavigation` | 按逻辑路线等待路口/到位事件，选择左右/直行分支，管理转弯和异常 | 事件执行器已实现，使用合成读数验证 |
-| B：`motion.LineMotion` 和运动端口 | 归一化传感器读数、闭环循迹、识别配置的分支、反馈转弯和停车 | 已使用合成原始读数联调，实际传感器、接线和到位判据待验证 |
+Each route maps a directed pair of poses to a sequence of events. A pose includes the agreed heading. If a station can be approached from opposite directions, use separate pose IDs or verify that the robot reaches the same heading before declaring arrival. Left and right are relative to the robot's current heading.
 
-## 路线存逻辑，不存长度
-
-例如一条路线可以是：沿线前进 -> 下一个确认的路口左转 -> 继续沿线 -> 检测到取货位对齐信号后停车。
-
-合成示例，不代表真实场地的路口顺序：
+This synthetic route follows the line to a confirmed left turn, then stops at the pickup alignment marker.
 
 ```python
 routes = {
-    ("home", "pickup_a"): (
+    ("home_east", "pickup_a_north"): (
         ("JUNCTION", "LEFT"),
         ("MARKER", "pickup_a_aligned"),
     ),
 }
 ```
 
-路段长短会改变等待多少次传感器更新，不改变转弯/到达条件。超时只让程序报错停车，不能被当作“距离走够了”而宣布到达。
+Use `CHECKED_JUNCTION` with `(direction, branches)` to require the full observed branch set. Use `MANEUVER` with `UTURN` for an explicit turn from a known pose. Every route ends at an observable alignment marker.
 
-每个逻辑位置应包含约定的到达方向。例如同一取货位从两个相反方向接近，应使用不同的位置状态/路线，或由 B 保证停车时已经恢复到约定朝向。相对 LEFT/RIGHT 的含义不能脱离车头方向。
+`routes.build_mission_routes(plan, legs)` checks coverage before driving, including skipped pickups, both polarity destinations and returns. It prefers a direct leg, otherwise combines the fewest directed legs. Each intermediate marker is a checkpoint and must establish the pose and heading required by the next leg. Configure real routes from observed junctions and station signals. The [16 November line test](../line_test_1116/README.md) is a separate route with checked junctions.
 
-`routes` 仍然需要按赛题的逻辑布局配置。它不是公制地图，也不需要量距离；如果希望连逻辑路线也自动学习，需要另做探索和可识别节点方案。
+## Establish observable feedback
 
-`routes.build_mission_routes()` 可从有向路段表生成完整的任务路线，预先检查跳过货位、不同极性配送及返回的覆盖情况。实车路线配置和测试步骤见 [B 子系统](B_SUBSYSTEMS.md)。
+| Observation | What the adapter establishes |
+| --- | --- |
+| `line_visible` | A reliable track observation. |
+| `branches` | The usable `LEFT`, `STRAIGHT` and `RIGHT` directions at a junction, or `None` away from a junction. Report only observed directions. |
+| `marker` | A station alignment candidate identified by observable features such as track geometry or a fixed station signal. Pickup alignment must work even when the bay is empty. |
+| `stationary` | Fresh evidence of standstill after the zero command. If a legacy adapter omits it, its marker already establishes a stopped pose. |
+| `blocked` | An obstacle detected by the available sensors. |
+| `parking_approach` | An aligned home approach before full entry, used with a verified straight continuation through the box junction. The home marker requires evidence that the whole robot is in the box. |
 
-## Motion 观察接口
+`follow_line()` applies one bounded steering update. `begin_turn(direction)` starts a junction crossing, turn or U-turn. `update_turn()` uses departure, correct line reacquisition and standstill feedback to report completion. `stop()` commands zero drive and can be repeated. Check that the fitted sensors can distinguish the required track, branches, turn exits and station signals.
 
-`observe()` 返回一份当前观察：
+## Confirm events and stop safely
 
-```python
-{
-    "line_visible": True,
-    "branches": None,
-    "marker": None,
-    "blocked": False,
-    "stationary": False,
-}
-```
+- Junctions require consecutive matching observations. Stable valid track away from a junction rearms detection. This prevents the junction at startup or at a checkpoint from being counted again. Uncertain or lost line samples cannot rearm it.
+- A marker requires reliable absence or departure evidence followed by repeated matching observations. Departure evidence can carry through a turn. At a candidate marker, command zero and confirm standstill and alignment before reporting arrival.
+- A brief line dropout during line following stops the wheels until reliable observations return. Persistent line loss, an unexpected junction, a missing branch, invalid feedback or a deadline faults the route and commands zero drive. Deadlines bound the wait for evidence.
+- An interrupted route invalidates the current pose. After stop or fault, inspect the robot, re-establish a known location and heading, and create a new navigation and mission instance.
 
-- `line_visible`：布尔值，表示当前是否可靠识别到导航线。
-- `branches`：不在路口时是 None；在路口时是已识别的 `LEFT`/`STRAIGHT`/`RIGHT` 元组。空/无法确定的分支不可伪造为可通行。
-- `marker`：由真实传感器和路线上下文得到的对齐候选标签。它可以来自可区分的线形、静态货架定位信号或其他可观察的条件。返回起点需要完整入框证据。
-- `blocked`：只有具备相关检测能力的适配器才可据实报告。这个字段不代表机器人具备全方向避障。
-- `stationary`：先发零速，再读取后续样本的停稳证据。旧适配器若省略该字段，由它提供的到位标签同时保证已经停稳。
+Tune confirmation counts and deadlines against the actual sampling rate, speed and turn response. Use the [hardware bring-up checklist](PHASE1.md) to verify the physical feedback, parking and stop response on the chassis.
 
-如果取货位可能没有货物，“检测到方块”不能作为到达该取货位的唯一依据，否则空货位无法抵达和跳过。必须定义无货也能识别的站点/对齐条件。
-
-候选标签以可观察的对齐和位置为准。收到后先停止输出，再通过连续反馈确认到位。模拟器的标签和停稳数据来自合成输入。
-
-## Motion 动作接口
-
-- `follow_line()`：根据最近的原始读数闭环修正左右轮输出，调用后及时返回。实际误差估计/控制算法由 B 实现。
-- `begin_turn(direction)`：开始 LEFT、RIGHT、STRAIGHT 的路口通过动作，或显式 UTURN。
-- `update_turn()`：基于离开原线、转动、重新捕获正确路线等实际反馈返回 RUNNING/DONE/ERROR。不能仅靠固定时长宣布完成。
-- `stop()`：立即发出停止输出，允许重复调用。
-
-读取传感器、识别路口和闭环转弯的可实现方式取决于实际传感器数量、布置和反馈能力；仅有单个二值输入不一定能区分所有路口。先对照实物确定可观察信息，再实现适配器。
-
-## 已实现的保护与去抖
-
-- 连续稳定的路口观察才触发转向；进入下一路口前必须先稳定识别到不在路口的有效导航线。丢线/不确定读数不算离开路口的证据。
-- 启动时就位于路口，不把该处立即当成“下一个路口”。
-- 到位标签需要先有稳定可靠的离开/未出现证据，再连续确认；证据跨转弯保留，刚转完就已经对齐的站点仍能被识别。确认时先停止，避免继续驶过站点。
-- 消费一个中间站点/检查点后重新启用路口检测前也要先离开该处，避免站点与路口重合时重复计数。
-- 路线要求的分支不存在、遇到未解释的路口、持续丢线、观察无效或转弯/步骤超时，返回 ERROR 并停止。
-- 短暂丢线先停，读数恢复后继续；持续丢线退出。当前不默认盲驶寻找路线，B 可在受控验证后扩展有界恢复。
-- 途中取消或故障后当前位置标为未知，不能直接继续沿用旧路口计数。重新放到已知起点、确认方向后创建新导航/任务。
-
-稳定样本数和超时都是暂定软件参数，需要按实际传感器采样率、车速和转弯表现调试。转弯/姿态/抓取仍受真实机械结构约束；课程尺寸、质量和运输规则继续由整车设计满足。
-
-## 第一阶段怎么并行开工
-
-**A：** 主任务状态机、磁极分类、有无货物、抓手和指示灯接口；与 B 约定目标名称、站点事件、到位/停止含义及 N/S 目的地对应。
-
-**B：** 传感器读取和归一化、循迹、路口分支识别、反馈转弯、站点/对齐识别；实现 Motion 接口，并与 A 配置逻辑路线。无需等待公制场地图。
-
-保留必要的实机工作：确认板卡固件/引脚，校准线与背景读数、霍尔 N/S 与有货判定、抓手范围、到位条件以及停止响应。校准可以用数据采集辅助完成，但必须确实覆盖相应状态，不能把未知读数假定为已标定。
-
-## 本地验证
+## Desktop verification
 
 ```powershell
 python -m unittest discover -s tests -v
@@ -97,4 +54,4 @@ python -m tools.simulate_navigation
 python -m tools.simulate_motion
 ```
 
-事件导航演示对不同长度的合成路段执行同一套逻辑路线。`simulate_motion` 使用 B 的循迹控制和 A 的货物处理完成两件配送与返回。实际读数、轮速、对齐与停车条件仍需在车上验证。
+The navigation demo runs the same event route over different synthetic segment lengths. The motion demo combines synthetic steering and cargo feedback to complete two deliveries and return. Physical sensor readings, wheel response, alignment and parking remain to be verified on the robot.
