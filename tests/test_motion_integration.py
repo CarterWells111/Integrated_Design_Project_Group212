@@ -2,6 +2,7 @@
 
 import unittest
 
+from interfaces import SOUTH
 from mission import Mission
 from motion import LineCalibration, LineMotion, SpeedProfile
 from tools.simulate_motion import RecordingDrive, run_demo
@@ -79,6 +80,46 @@ class MotionIntegrationTests(unittest.TestCase):
         commands = len(drive.commands)
         self.assertEqual(mission.tick(start=True), Mission.STOPPED)
         self.assertEqual(len(drive.commands), commands)
+
+    def test_payload_loss_or_missing_feedback_during_drive_stops_before_next_command(self):
+        cases = (("payload_lost", "payload lost during transport"),
+                 ("payload_feedback_unavailable", "payload feedback unavailable during transport"))
+        for scenario, reason in cases:
+            with self.subTest(scenario=scenario):
+                mission, drive, _ = run_demo(scenario, verbose=False)
+                self.assertEqual((mission.state, mission.delivery_count), (Mission.FAULT, 0))
+                self.assertIn(reason, mission.error)
+                self.assertIsNone(mission.navigation.location)
+                self.assertEqual(mission.cargo.actuator.commands, ["demo_close", "demo_carry"])
+                self.assertGreaterEqual(mission.cargo.actuator.stops, 1)
+
+                boundary = mission.cargo.verifier.inputs.commands_at_failure
+                self.assertIsNotNone(boundary)
+                self.assertNotEqual(drive.commands[boundary - 1], (0, 0))
+                self.assertEqual(drive.current, (0, 0))
+                self.assertTrue(all(command == (0, 0) for command in drive.commands[boundary:]))
+                before_restart = len(drive.commands)
+                self.assertEqual(mission.tick(start=True), Mission.FAULT)
+                self.assertEqual(len(drive.commands), before_restart)
+                self.assertEqual(mission.cargo.actuator.commands, ["demo_close", "demo_carry"])
+
+    def test_payload_loss_after_second_arrival_prevents_drop_and_preserves_first_delivery(self):
+        mission, drive, _ = run_demo("payload_lost_at_depot", verbose=False)
+        self.assertEqual((mission.state, mission.delivery_count), (Mission.FAULT, 1))
+        self.assertIn("payload lost before unloading", mission.error)
+        self.assertEqual(mission.navigation.location,
+                         mission.plan.depot_for(mission.plan.pickups[1], SOUTH))
+        expected = ["demo_close", "demo_carry", "demo_place", "demo_open", "demo_close", "demo_carry"]
+        self.assertEqual(mission.cargo.actuator.commands, expected)
+        self.assertGreaterEqual(mission.cargo.actuator.stops, 1)
+        boundary = mission.cargo.verifier.inputs.commands_at_failure
+        self.assertIsNotNone(boundary)
+        self.assertEqual(drive.commands[boundary - 1], (0, 0))
+        self.assertEqual(drive.current, (0, 0))
+        before_restart = len(drive.commands)
+        self.assertEqual(mission.tick(start=True), Mission.FAULT)
+        self.assertEqual(len(drive.commands), before_restart)
+        self.assertEqual(mission.cargo.actuator.commands, expected)
 
     def test_five_minute_mission_guard_stops_valid_but_unfinished_travel(self):
         mission, drive, clock = run_demo("run_timeout", verbose=False)

@@ -28,7 +28,7 @@ B 的运动控制与 A 的取放货流程已接入同一个主循环。桌面演
 | `line` | 从左到右排列的原始读数，通道数与标定相同 |
 | `stationary` | 车辆已实际停稳的布尔判据，例如经过验证的轮速反馈 |
 | `blocked` | 已知路径受阻的布尔观察，报告范围取决于实际传感器 |
-| `loaded`, `ramp` | 当前载货与坡道状态。联调时可使用 A 已确认的 `cargo.holding`，坡道状态可来自已验证的传感器或路线事件 |
+| `loaded`, `ramp` | 当前载货与坡道状态。载货时 A 在每次导航更新前复核 `cargo.holding`，失货或反馈不确定会停止当前任务。坡道状态可来自已验证的传感器或路线事件 |
 | `station`, `aligned` | 可识别的站点标签和约定的对齐姿态。空取货位也应有独立的到位信号 |
 | `parked` | 起点箱内的整车位置已得到确认。返回时还要满足对齐和停稳 |
 | `turn_exit` | 左转、右转或掉头的目标出口得到确认时给出 `LEFT`、`RIGHT` 或 `UTURN`，否则为 `None`。由 B 验证具体出口判据 |
@@ -56,6 +56,8 @@ python -m tools.simulate_motion --scenario transient_loss
 python -m tools.simulate_motion --scenario stop
 ```
 
-正常场景用 `main.run()` 串起 A 的抓取、指示灯与 B 的运动控制。用 `--scenario lost_line`、`stalled_turn`、`parking_unconfirmed`、`blocked` 和 `run_timeout` 可演示预期 `FAULT`，这些场景退出码为 1。最后一项使用模拟时钟走到五分钟，验证任务守卫。
+正常场景用 `main.run()` 串起 A 的抓取、指示灯与 B 的运动控制。用 `--scenario lost_line`、`stalled_turn`、`parking_unconfirmed`、`blocked` 和 `run_timeout` 可演示预期 `FAULT`，这些场景退出码为 1。`run_timeout` 使用模拟时钟走到五分钟，验证任务守卫。
+
+`--scenario payload_lost` 和 `--scenario payload_feedback_unavailable` 分别模拟运输中确认失货和反馈中断。两者均停机并计零件。`--scenario payload_lost_at_depot` 在第二件到站后、卸货前注入失货，只保留第一件交付。三个场景均以 `FAULT` 结束，双轮指令为零。
 
 实车验收依次记录台架方向和停止、练习路线、实际底盘五次循迹、一次配送、两次配送及完整入框。载货、坡道、不同桌面、丢线和各阶段停止的结果分别记录。当前桌面反馈为合成值，板上 MicroPython、车体运动和实际到位信号待验证。

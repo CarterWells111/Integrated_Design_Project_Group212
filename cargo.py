@@ -109,7 +109,7 @@ class PackageVerifier:
     """Confirm fresh secured/released observations after a movement sequence.
 
     inputs.secured() returns True for positively secured cargo, False for
-    positively released cargo, or None for unknown. A commanded jaw position
+    confirmed absence from the grabber, or None for unknown. A commanded jaw position
     alone is not secured-cargo evidence. begin() clears prior-action evidence.
     """
 
@@ -126,12 +126,17 @@ class PackageVerifier:
         self._action = action
         self._count = 0
 
-    def verify(self, action):
-        if action != self._action or action not in (PICK, DROP):
-            raise RuntimeError("begin verification before requesting evidence")
+    def read_secured(self):
+        """Read current payload evidence without changing action confirmation."""
         secured = self.inputs.secured()
         if secured is not True and secured is not False and secured is not None:
             raise ValueError("secured observation must be True, False or None")
+        return secured
+
+    def verify(self, action):
+        if action != self._action or action not in (PICK, DROP):
+            raise RuntimeError("begin verification before requesting evidence")
+        secured = self.read_secured()
         if secured is (action == PICK):
             self._count += 1
         else:
@@ -145,13 +150,14 @@ class CargoController:
     actuator.command(target) starts one bounded movement; poll(target) returns
     RUNNING/DONE/ERROR. DONE means reached and safely held, not merely commanded.
     actuator.stop() cancels movement and safely holds; it must not open/release.
+    verifier.read_secured() reads live evidence during transport and before DROP.
     verifier.begin(action) resets evidence after movement has finished;
     verifier.verify(PICK/DROP) returns RUNNING/DONE/ERROR based on evidence of
     secured cargo or successful release. Missing evidence must remain RUNNING.
     Ports must not sleep. No port is called by construction.
 
-    holding is False/True only after an explicit empty-start declaration or a
-    verified result; None means an interrupted manipulation needs inspection.
+    holding records the verified load state. None means manipulation or
+    unavailable feedback requires inspection.
     Stop/error is latched. Recovery needs checked hardware and a new instance.
     """
 
@@ -203,6 +209,19 @@ class CargoController:
             self._fault("inspection failed: " + str(exc))
             raise
 
+    def check_holding(self):
+        if self._halted or self._action is not None or self.holding is not True:
+            raise RuntimeError("holding check requires a verified load and idle grabber")
+        try:
+            secured = self.verifier.read_secured()
+            if secured is not True and secured is not False and secured is not None:
+                raise ValueError("secured observation must be True, False or None")
+        except Exception:
+            self.holding = None
+            raise
+        self.holding = secured
+        return secured
+
     def start(self, action):
         if action not in (PICK, DROP):
             raise ValueError("cargo action must be PICK or DROP")
@@ -215,8 +234,14 @@ class CargoController:
             if (self.holding is not False or self._inspection not in (NORTH, SOUTH)
                     or age < 0 or age > self.inspection_max_age_ms):
                 raise RuntimeError("PICK requires a fresh confirmed N/S inspection")
-        elif self.holding is not True:
-            raise RuntimeError("DROP requires a verified held package")
+        else:
+            if self.holding is not True:
+                raise RuntimeError("DROP requires a verified held package")
+            secured = self.check_holding()
+            if secured is False:
+                raise RuntimeError("payload lost before unloading")
+            if secured is None:
+                raise RuntimeError("payload feedback unavailable before unloading")
         self._inspection = UNKNOWN
         self._inspected_at = None
         self.recognizer.reset()

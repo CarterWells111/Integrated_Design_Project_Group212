@@ -54,7 +54,12 @@ class Cargo:
     def inspect(self):
         raise NotImplementedError("cargo adapter is not configured")
 
+    def check_holding(self):
+        """Read fresh payload evidence while carrying. Return True, False or None."""
+        raise NotImplementedError("holding feedback is not configured")
+
     def start(self, action):
+        """Start an action. DROP requires fresh held-payload evidence before movement."""
         raise NotImplementedError("cargo adapter is not configured")
 
     def update(self):
