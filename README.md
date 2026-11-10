@@ -4,12 +4,13 @@ Cambridge Engineering IDP, Michaelmas 2, 2026. We are building an autonomous gui
 
 The team currently has **two software developers**. This README records the course requirements, our proposed development setup, responsibilities and accelerated milestones.
 
-**Current status:** mission/event-navigation framework plus A's calibrated cargo recognition, feedback-driven grab/drop controller and indicators, with desktop tests. No real GPIO, motors, grabber or sensors are driven by this code yet. Mechanism selection, hardware bring-up and agreement with Software B remain open.
+**Current status:** A's cargo, grab/drop and indicators work with B's calibrated line following, feedback turns, route coverage checks and parking in desktop integration. Hardware bring-up, real route signals and physical validation remain open.
 
 ## Start here: Software A, phase 1
 
 - [A's phase-1 checklist (Chinese)](docs/PHASE1.md)
 - [A's cargo, grabber and indicators: configuration and testing (Chinese)](docs/A_SUBSYSTEMS.md)
+- [B's motion, routes and parking: configuration and testing (Chinese)](docs/B_SUBSYSTEMS.md)
 - [Course/platform evidence and software constraints](docs/CONSTRAINTS.md)
 - [Sensor/event-driven adaptive navigation (Chinese)](docs/ADAPTIVE_NAVIGATION.md)
 - [A/B interface contract and state diagram](docs/INTERFACES.md)
@@ -22,6 +23,7 @@ python -m unittest discover -s tests -v
 python -m tools.simulate
 python -m tools.simulate_navigation
 python -m tools.simulate_cargo
+python -m tools.simulate_motion
 ```
 
 The simulation covers two synthetic packages, N/S destination selection and return. It is not a physical trial. Additional scenarios: `--scenario empty`, `--scenario unknown`, `--scenario stop`, and `--scenario timeout` (the timeout demonstration intentionally exits with code 1).

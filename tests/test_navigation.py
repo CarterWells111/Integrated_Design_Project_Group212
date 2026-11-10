@@ -34,6 +34,41 @@ def finish(nav, clock, max_ticks=100):
 
 
 class EventNavigationTests(unittest.TestCase):
+    def test_return_route_must_use_the_motion_parking_marker(self):
+        motion = ScriptedMotion([])
+        motion.home_marker = "fully_parked"
+        routes = {("depot", "home"): (("MARKER", "start_aligned"),)}
+        with self.assertRaisesRegex(ValueError, "parking marker"):
+            EventNavigation(routes, motion, ManualClock(), "home")
+        self.assertEqual(motion.stops, 0)
+
+    def test_mutated_return_route_is_rechecked_before_start(self):
+        motion = ScriptedMotion([observation(), observation(marker="depot")])
+        motion.home_marker = "fully_parked"
+        return_steps = [("MARKER", "fully_parked")]
+        routes = {("home", "depot"): (("MARKER", "depot"),), ("depot", "home"): return_steps}
+        clock = ManualClock()
+        nav = EventNavigation(routes, motion, clock, "home", event_confirmations=1)
+        nav.start("depot")
+        self.assertEqual(finish(nav, clock), ARRIVED)
+        return_steps[0] = ("MARKER", "start_aligned")
+        actions = motion.follows, motion.stops
+        with self.assertRaisesRegex(ValueError, "parking marker"):
+            nav.start("home")
+        self.assertEqual((motion.follows, motion.stops), actions)
+
+    def test_stationary_feedback_must_follow_marker_stop(self):
+        frames = [dict(observation(), stationary=False),
+                  dict(observation(marker="pickup"), stationary=True),
+                  dict(observation(marker="pickup"), stationary=False),
+                  dict(observation(marker="pickup"), stationary=True)]
+        nav, _, clock = make_nav(frames, steps=(("MARKER", "pickup"),), event_confirmations=1)
+        nav.start("pickup")
+        for _ in range(3):
+            self.assertEqual(nav.update(), RUNNING)
+            clock.advance(20)
+        self.assertEqual(nav.update(), ARRIVED)
+
     def test_one_marker_clear_flicker_does_not_prove_departure(self):
         frames = ([observation(marker="pickup")] * 2 + [observation()]
                   + [observation(marker="pickup")] * 2

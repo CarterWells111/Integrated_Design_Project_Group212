@@ -1,6 +1,6 @@
 # A/B interface contract - phase-1 draft
 
-These contracts are consumed by `Mission`. Cargo and indicators now have portable controllers as well as synthetic adapters; real-hardware details still need acceptance by Software B and the electronics/mechanics leads. Inheritance from `interfaces.py` is optional; the method/return-value contracts are required.
+These contracts are consumed by `Mission`. Cargo, indicators and motion have portable controllers exercised with synthetic inputs. Real hardware details still need agreement with the electronics and mechanics leads. Inheritance from `interfaces.py` is optional. The method and return value contracts apply to all adapters.
 
 ## Ownership
 
@@ -30,13 +30,15 @@ A provides an ordered pickup list, home target and `(pickup, N/S) -> depot` mapp
 
 | Method | Contract |
 | --- | --- |
-| `observe()` | Return `line_visible` (bool), `branches` (None or observed LEFT/STRAIGHT/RIGHT choices), `marker` (optional aligned-station event), and `blocked` (supported obstacle observation). |
+| `observe()` | Return `line_visible` (bool), `branches` (None or observed LEFT/STRAIGHT/RIGHT choices), `marker` (optional aligned-station candidate), and `blocked` (bool obstacle observation). `LineMotion` also supplies `stationary` (bool). |
 | `follow_line()` | Apply one bounded feedback-control update using current line readings. |
 | `begin_turn(direction)` | Start a junction maneuver or explicit UTURN, then return. |
 | `update_turn()` | Return RUNNING/DONE/ERROR from real turn/reacquisition feedback. |
 | `stop()` | Cancel motion and command zero outputs; safe to repeat. |
 
 Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)` steps. They are keyed by known start/destination states, including agreed arrival direction. No distance is stored. Junctions and markers are confirmed across observations; junction counting rearms after stable clearance. Only a physically justified final marker/alignment event produces ARRIVED.
+
+With `stationary` feedback, navigation commands zero on the first marker candidate and counts subsequent stationary observations while the marker persists. Legacy adapters that omit `stationary` supply a marker that already establishes a stopped pose. `LineMotion` qualifies its home marker with full parking evidence and always provides stationary feedback. Navigation checks that routes to the parking target end at that marker. The parking target defaults to `initial_location` and can be set to `plan.home` when starting at another pose. See [B subsystems](B_SUBSYSTEMS.md) for sensor, drive and route configuration.
 
 ## Cargo
 
@@ -91,4 +93,4 @@ stateDiagram-v2
 
 The diagram shows representative stop/fault edges; **every nonterminal state** accepts stop and every adapter error/invalid status causes FAULT. An empty plan starts RETURN directly. Terminal states are DONE, STOPPED and FAULT, with no automatic restart.
 
-The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring, real sensing/actuator wiring and motion algorithms remain later work. The local cargo/indicator controllers can be exercised with synthetic low-level ports now.
+The current plan visits its configured pickup list once and returns when the delivery quota or list is exhausted. Dynamic replenishment, traffic-light scoring and real sensing/actuator wiring remain later work. A and B can run together with synthetic low-level ports.
