@@ -53,11 +53,16 @@ class SimulatedCargo:
             return self.readings.pop(0)
         return UNKNOWN
 
+    def check_holding(self):
+        return self._status == DONE and bool(self.actions) and self.actions[-1] == PICK
+
     def start(self, action):
         if action not in (PICK, DROP):
             raise ValueError("unknown cargo action")
         if self._remaining is not None:
             raise RuntimeError("cargo action is already active")
+        if action == DROP and self.check_holding() is not True:
+            raise RuntimeError("DROP requires a verified held package")
         self.actions.append(action)
         self._remaining = self.action_ticks
         self._status = RUNNING

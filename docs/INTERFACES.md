@@ -46,11 +46,12 @@ With `stationary` feedback, navigation commands zero on the first marker candida
 | --- | --- |
 | `begin_inspection()` | Called once after navigation arrives at each pickup; discard previous-bay evidence and stale PICK permission. No actuator movement. |
 | `inspect()` | Return `EMPTY`, `N`, `S` or `UNKNOWN` promptly. The distinction between EMPTY and weak/uncertain magnetic data must be physically justified. |
-| `start(action)` | Begin one `PICK` or `DROP` action while idle, then return. |
+| `check_holding()` | Read fresh, non-blocking evidence while carrying. Return `True` for secured, `False` for confirmed absent, or `None` for unavailable or uncertain feedback. No actuator movement. |
+| `start(action)` | Begin one `PICK` or `DROP` action while idle, then return. For `DROP`, read fresh held-payload evidence after arrival and before the first actuator command. Raise if the load is absent or its state is uncertain. |
 | `update()` | Return `RUNNING`, `DONE` or `ERROR`; no long waits. |
 | `stop()` | Cancel progression and enter the mechanically agreed safe condition. Do not assume releasing a held package is safe. |
 
-Document what `DONE` confirms: a sensed limit, a tested movement sequence or another available observation. Never describe an unsensed grip as measured package confirmation. After `PICK/DONE`, A starts travel to the selected depot. Only `DROP/DONE` increments the software delivery count.
+After `PICK/DONE`, A starts travel to the selected depot. Before each loaded navigation update, A checks live holding evidence. Confirmed loss, unavailable feedback or an invalid sample faults the mission and stops navigation before another drive update. At arrival, `DROP` requires a fresh successful holding check. Only `DROP/DONE` increments the software delivery count. Earlier completed deliveries retain their count on a fault.
 
 `cargo.CargoController` implements this contract with calibrated `CargoRecognizer`, configured `ActionStep` sequences, an actuator command/poll/hold port and a separate package verifier. This implementation requires target feedback followed by fresh secured/released evidence; timers only fault. New pickup sessions reset partial classifications. See [A subsystems](A_SUBSYSTEMS.md) for low-level port contracts, calibration and guard configuration. The real mechanism is not yet selected.
 

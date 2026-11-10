@@ -17,8 +17,9 @@ LEFT = (0, 1, 0, 0, 0)
 RIGHT = (0, 0, 0, 1, 0)
 JUNCTION = (1, 1, 1, 1, 1)
 FLOOR = (0, 0, 0, 0, 0)
+PAYLOAD_FAILURES = ("payload_lost", "payload_lost_at_depot", "payload_feedback_unavailable")
 SCENARIOS = ("normal", "empty", "transient_loss", "lost_line", "stalled_turn",
-             "parking_unconfirmed", "blocked", "stop", "run_timeout")
+             "parking_unconfirmed", "blocked", "stop", "run_timeout") + PAYLOAD_FAILURES
 
 
 def frame(pattern=CENTER, **feedback):
@@ -59,6 +60,31 @@ class TrackPlayback:
         result.setdefault("stationary", self.drive.current == (0, 0))
         result["loaded"] = self.cargo.holding
         return result
+
+
+class PayloadFeedback:
+    """Inject one synthetic feedback failure at a defined travel boundary."""
+
+    def __init__(self, mission, drive, scenario, second_depot):
+        self.normal = mission.cargo.verifier.inputs
+        self.mission = mission
+        self.drive = drive
+        self.scenario = scenario
+        self.second_depot = second_depot
+        self.commands_at_failure = None
+
+    def secured(self):
+        if self.commands_at_failure is None and self.mission.state == Mission.GO_TO_DEPOT:
+            if self.scenario == "payload_lost_at_depot":
+                # The depot pose becomes current on ARRIVED, before DROP starts.
+                failed = self.mission.navigation.location == self.second_depot
+            else:
+                failed = self.mission.delivery_count == 0 and self.drive.current != (0, 0)
+            if failed:
+                self.commands_at_failure = len(self.drive.commands)
+        if self.commands_at_failure is not None:
+            return None if self.scenario == "payload_feedback_unavailable" else False
+        return self.normal.secured()
 
 
 class DemoButtons:
@@ -154,6 +180,8 @@ def run_demo(scenario="normal", straight_samples=6, verbose=True):
     mission.navigation = EventNavigation(build_mission_routes(plan, legs), motion, clock, home,
                                          step_timeout_ms=310000 if scenario == "run_timeout" else 4000,
                                          turn_timeout_ms=500)
+    if scenario in PAYLOAD_FAILURES:
+        mission.cargo.verifier.inputs = PayloadFeedback(mission, drive, scenario, high_s)
     run(mission, DemoButtons(drive, scenario == "stop"), clock, poll_ms=20)
     if verbose:
         print("SIMULATION ONLY: synthetic track, terrain, turn and parking feedback.")

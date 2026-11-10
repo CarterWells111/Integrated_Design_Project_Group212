@@ -61,7 +61,7 @@ def make_controller(samples=None, held=None, clock=None):
     inputs = Samples([(True, 150), (True, 150)] if samples is None else samples)
     recognizer = CargoRecognizer(inputs, bands(), confirmations=2)
     actuator = Actuator()
-    verifier = PackageVerifier(HeldSamples([True, True, False, False] if held is None else held))
+    verifier = PackageVerifier(HeldSamples([True, True, True, False, False] if held is None else held))
     timer = clock if clock is not None else ManualClock()
     controller = CargoController(
         recognizer, actuator, verifier, timer,
@@ -166,6 +166,23 @@ class ControllerTests(unittest.TestCase):
                          [RUNNING, RUNNING, RUNNING, DONE])
         self.assertFalse(controller.holding)
         self.assertEqual(actuator.commands, ["close", "carry", "place", "open"])
+
+    def test_drop_rechecks_fresh_payload_evidence_before_any_command(self):
+        cases = ((False, RuntimeError, "lost before unloading", False),
+                 (None, RuntimeError, "unavailable before unloading", None),
+                 (1, ValueError, "secured observation", None))
+        for feedback, error, reason, holding in cases:
+            with self.subTest(feedback=feedback):
+                controller, actuator, _ = make_controller(held=[True, True, feedback])
+                confirm_north(controller)
+                controller.start(PICK)
+                self.assertEqual([controller.update() for _ in range(4)],
+                                 [RUNNING, RUNNING, RUNNING, DONE])
+                self.assertIs(controller.holding, True)
+                with self.assertRaisesRegex(error, reason):
+                    controller.start(DROP)
+                self.assertEqual(actuator.commands, ["close", "carry"])
+                self.assertIs(controller.holding, holding)
 
     def test_unknown_empty_stale_and_missing_inspections_cannot_pick(self):
         for samples in ([], [(False, None)] * 2, [(True, 500)] * 2):

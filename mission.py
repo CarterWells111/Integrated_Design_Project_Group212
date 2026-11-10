@@ -94,6 +94,16 @@ class Mission:
         if self.clock.diff_ms(now, self._state_since) >= self.limits.navigation_timeout_ms:
             self._fail("navigation timeout in " + self.state)
             return
+        if self.state == self.GO_TO_DEPOT:
+            secured = self.cargo.check_holding()
+            if secured is False:
+                self._fail("payload lost during transport")
+                return
+            if secured is None:
+                self._fail("payload feedback unavailable during transport")
+                return
+            if secured is not True:
+                raise ValueError("invalid holding feedback")
         status = self.navigation.update()
         if status == RUNNING:
             return
