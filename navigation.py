@@ -7,12 +7,35 @@ turn completion and station alignment. This module never touches hardware.
 from interfaces import ARRIVED, DONE, ERROR, RUNNING
 
 
+DIRECTIONS = ("LEFT", "STRAIGHT", "RIGHT")
+
+
+def validate_route_steps(steps):
+    """Validate one route and copy its steps into immutable pairs."""
+    if not isinstance(steps, (tuple, list)) or not steps:
+        raise ValueError("a route needs a non-empty sequence of steps")
+    for step in steps:
+        if not isinstance(step, (tuple, list)) or len(step) != 2:
+            raise ValueError("route steps must be (event, action/marker) pairs")
+        kind, value = step
+        if kind == "JUNCTION" and value in DIRECTIONS:
+            continue
+        if kind == "MANEUVER" and value == "UTURN":
+            continue
+        if kind == "MARKER" and isinstance(value, str) and value:
+            continue
+        raise ValueError("invalid symbolic route step")
+    if steps[-1][0] != "MARKER":
+        raise ValueError("a route must finish at an observable arrival/alignment event")
+    return tuple(tuple(step) for step in steps)
+
+
 class EventNavigation:
-    DIRECTIONS = ("LEFT", "STRAIGHT", "RIGHT")
+    DIRECTIONS = DIRECTIONS
 
     def __init__(self, routes, motion, clock, initial_location,
                  event_confirmations=2, step_timeout_ms=10000,
-                 turn_timeout_ms=3000, lost_line_timeout_ms=500):
+                 turn_timeout_ms=3000, lost_line_timeout_ms=500, *, parking_target=None):
         for value in (event_confirmations, step_timeout_ms, turn_timeout_ms,
                       lost_line_timeout_ms):
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -20,7 +43,16 @@ class EventNavigation:
         if not isinstance(initial_location, str) or not initial_location:
             raise ValueError("initial_location must be an identified start location")
         self.routes = dict(routes)
+        if parking_target is None:
+            parking_target = initial_location
+        if not isinstance(parking_target, str) or not parking_target:
+            raise ValueError("parking_target must be an identified home location")
         self.motion = motion
+        self._parking_target = parking_target
+        if getattr(motion, "home_marker", None) is not None:
+            for pair, steps in self.routes.items():
+                if isinstance(pair, tuple) and len(pair) == 2 and pair[1] == parking_target:
+                    self._validated_steps(parking_target, steps)
         self.clock = clock
         self.location = initial_location
         self.event_confirmations = event_confirmations
@@ -34,6 +66,14 @@ class EventNavigation:
         self._steps = ()
         self._index = 0
 
+    def _validated_steps(self, target, steps):
+        steps = validate_route_steps(steps)
+        parking_marker = getattr(self.motion, "home_marker", None)
+        if (target == self._parking_target and parking_marker is not None
+                and steps[-1] != ("MARKER", parking_marker)):
+            raise ValueError("route into %s must finish at parking marker %s" % (target, parking_marker))
+        return steps
+
     def start(self, target):
         if self._active:
             raise RuntimeError("navigation is already active")
@@ -46,20 +86,7 @@ class EventNavigation:
         steps = self.routes.get((self.location, target))
         if not steps:
             raise ValueError("no symbolic route from %s to %s" % (self.location, target))
-        for step in steps:
-            if not isinstance(step, (tuple, list)) or len(step) != 2:
-                raise ValueError("route steps must be (event, action/marker) pairs")
-            kind, value = step
-            if kind == "JUNCTION" and value in self.DIRECTIONS:
-                continue
-            if kind == "MANEUVER" and value == "UTURN":
-                continue
-            if kind == "MARKER" and isinstance(value, str) and value:
-                continue
-            raise ValueError("invalid symbolic route step")
-        if steps[-1][0] != "MARKER":
-            raise ValueError("a route must finish at an observable arrival/alignment event")
-        self._steps = tuple(steps)
+        self._steps = self._validated_steps(target, steps)
         self._target = target
         self._index = 0
         self._step_since = self.clock.now_ms()
@@ -73,6 +100,7 @@ class EventNavigation:
         self._marker_clear_counts = {value: 0 for kind, value in steps if kind == "MARKER"}
         self._marker_ready = set()
         self._marker_count = 0
+        self._marker_holding = False
         self.error = None
         self.status = RUNNING
         self._active = True
@@ -88,7 +116,11 @@ class EventNavigation:
             frame = self.motion.observe()
             if not isinstance(frame, dict) or type(frame.get("line_visible")) is not bool:
                 return self._fail("invalid motion observation")
-            if frame.get("blocked", False):
+            blocked = frame.get("blocked", False)
+            stationary = frame.get("stationary", True)
+            if type(blocked) is not bool or type(stationary) is not bool:
+                return self._fail("invalid obstacle or stationary feedback")
+            if blocked:
                 return self._fail("path blocked")
             branches = frame.get("branches")
             if branches is not None:
@@ -125,10 +157,15 @@ class EventNavigation:
             if kind == "MARKER":
                 if marker != expected:
                     self._marker_count = 0
+                    self._marker_holding = False
                 elif expected in self._marker_ready:
                     # Hold position while confirming a candidate arrival event.
                     self.motion.stop()
-                    self._marker_count += 1
+                    if stationary and (self._marker_holding or "stationary" not in frame):
+                        self._marker_count += 1
+                    else:
+                        self._marker_count = 0
+                    self._marker_holding = True
                     if self._marker_count >= self.event_confirmations:
                         self._advance(now)
                     return self.status
@@ -188,6 +225,7 @@ class EventNavigation:
         self._step_since = now
         self._lost_since = None
         self._marker_count = 0
+        self._marker_holding = False
         self._junction_armed = False
         self._clear_count = 0
         self._junction_count = 0
