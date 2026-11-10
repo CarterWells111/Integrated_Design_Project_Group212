@@ -109,7 +109,7 @@ def _course_frames(scenario):
         yield from _straight_frames()
         return
     # East toward SE, north past LA3, LA4, B1L and B2L, then west into B3L.
-    yield from _turn_frames("LEFT", LEFT_THROUGH if scenario == "wrong_junction" else LEFT_ELBOW)
+    yield from _turn_frames("LEFT", T_MERGE if scenario == "wrong_junction" else LEFT_ELBOW)
     for _ in range(4):
         yield from _turn_frames("STRAIGHT", LEFT_THROUGH)
     yield from _turn_frames("LEFT", LEFT_THROUGH)

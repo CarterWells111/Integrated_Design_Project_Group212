@@ -32,6 +32,8 @@ Routes contain `(JUNCTION, direction)`, `(MANEUVER, UTURN)` and `(MARKER, label)
 
 `(CHECKED_JUNCTION, (direction, branches))` also checks the observed outgoing branch set before starting a turn. The 16 November test uses it for the diagram's elbows, merges and pass-through junctions. At the final parking marker, `LineMotion` can provide `parking_approach` from an aligned home observation before full entry. A verified straight continuation through the box junction can then proceed at approach speed. Arrival still requires the full parking marker and stationary samples.
 
+`(OPTIONAL_JUNCTION, (STRAIGHT, branches))` is valid only as the first step, immediately before a `CHECKED_JUNCTION` with a different branch set. It arms detection from the first observation to support starting on a junction. A confirmed first junction selects either the optional crossing or the next checked turn. An unrelated signature faults. This supports departure before, on or past the start-box T without a timed skip. Compiled routes are revalidated after combining legs.
+
 With `stationary` feedback, navigation commands zero on the first marker candidate and counts subsequent stationary observations while the marker persists. Legacy adapters that omit `stationary` supply a marker that already establishes a stopped pose. `LineMotion` qualifies its home marker with full parking evidence and always provides stationary feedback. Navigation checks that routes to the parking target end at that marker. The parking target defaults to `initial_location` and can be set to `plan.home` when starting at another pose. See [Motion](MOTION.md) for sensor, drive and route configuration.
 
 ## Cargo

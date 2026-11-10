@@ -21,6 +21,8 @@ routes = {
 
 Use `CHECKED_JUNCTION` with `(direction, branches)` to require the full observed branch set. Use `MANEUVER` with `UTURN` for an explicit turn from a known pose. Every route ends at an observable alignment marker.
 
+`OPTIONAL_JUNCTION` is permitted only at step zero for a straight departure. It must precede a `CHECKED_JUNCTION` with a distinct branch set. The first confirmed junction either executes the optional crossing or matches and immediately executes the next checked junction. This handles the start-box T when the verified starting pose can lie before, on or past it. Other junctions fault. The route compiler also validates the combined route so this step cannot appear after an intermediate checkpoint.
+
 `routes.build_mission_routes(plan, legs)` checks coverage before driving, including skipped pickups, both polarity destinations and returns. It prefers a direct leg, otherwise combines the fewest directed legs. Each intermediate marker is a checkpoint and must establish the pose and heading required by the next leg. Configure real routes from observed junctions and station signals. The [16 November line test](../line_test_1116/README.md) is a separate route with checked junctions.
 
 ## Establish observable feedback

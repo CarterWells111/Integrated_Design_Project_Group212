@@ -15,6 +15,7 @@ LOADING_MARKER = "loading_4_aligned"
 
 ROUTES = {
     (START, RACK): (
+        ("OPTIONAL_JUNCTION", ("STRAIGHT", ("LEFT", "STRAIGHT"))),  # Start-box T.
         ("CHECKED_JUNCTION", ("LEFT", ("LEFT",))),  # Southeast elbow, then north.
         ("CHECKED_JUNCTION", ("STRAIGHT", ("LEFT", "STRAIGHT"))),  # Loading 3.
         ("CHECKED_JUNCTION", ("STRAIGHT", ("LEFT", "STRAIGHT"))),  # Loading 4.

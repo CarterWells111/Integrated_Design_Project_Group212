@@ -19,7 +19,7 @@ def validate_route_steps(steps):
         if not isinstance(step, (tuple, list)) or len(step) != 2:
             raise ValueError("route steps must be (event, action/marker) pairs")
         kind, value = step
-        if kind == "CHECKED_JUNCTION":
+        if kind in ("CHECKED_JUNCTION", "OPTIONAL_JUNCTION"):
             if not isinstance(value, (tuple, list)) or len(value) != 2:
                 raise ValueError("checked junction requires (direction, branches)")
             direction, branches = value
@@ -28,11 +28,17 @@ def validate_route_steps(steps):
                     or len(set(branches)) != len(branches)):
                 raise ValueError("invalid checked junction branches")
             value = (direction, tuple(sorted(branches)))
+            if kind == "OPTIONAL_JUNCTION" and (normalized or direction != "STRAIGHT"):
+                raise ValueError("optional junction must be a straight departure at step zero")
         elif not ((kind == "JUNCTION" and value in DIRECTIONS)
                   or (kind == "MANEUVER" and value == "UTURN")
                   or (kind == "MARKER" and isinstance(value, str) and value)):
             raise ValueError("invalid symbolic route step")
         normalized.append((kind, value))
+    if normalized[0][0] == "OPTIONAL_JUNCTION":
+        if (len(normalized) < 3 or normalized[1][0] != "CHECKED_JUNCTION"
+                or normalized[0][1][1] == normalized[1][1][1]):
+            raise ValueError("optional departure needs a distinct checked junction next")
     if steps[-1][0] != "MARKER":
         raise ValueError("a route must finish at an observable arrival/alignment event")
     return tuple(normalized)
@@ -101,7 +107,7 @@ class EventNavigation:
         self._turn_since = None
         self._lost_since = None
         self._turning = False
-        self._junction_armed = False
+        self._junction_armed = self._steps[0][0] == "OPTIONAL_JUNCTION"
         self._clear_count = 0
         self._junction_key = None
         self._junction_count = 0
@@ -194,7 +200,10 @@ class EventNavigation:
                 self._junction_key = key
                 self.motion.stop()
                 if self._junction_count >= self.event_confirmations:
-                    if kind == "CHECKED_JUNCTION":
+                    if kind == "OPTIONAL_JUNCTION" and key != expected[1]:
+                        self._advance(now)
+                        kind, expected = self._steps[self._index]
+                    if kind in ("CHECKED_JUNCTION", "OPTIONAL_JUNCTION"):
                         expected, required_branches = expected
                         if key != required_branches:
                             return self._fail("junction branches do not match the route")

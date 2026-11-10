@@ -28,7 +28,7 @@ def build_mission_routes(plan, legs):
     for source, target in _mission_transitions(plan):
         key = (source, target)
         if source != target and key not in routes:
-            routes[key] = _shortest_steps(graph, source, target)
+            routes[key] = validate_route_steps(_shortest_steps(graph, source, target))
     return routes
 
 

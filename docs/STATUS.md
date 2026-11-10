@@ -18,7 +18,7 @@ The full delivery mission and the separate 16 November line-test program run in 
 
 ## Verification
 
-- The current local code passed 185 desktop tests. All six line-test scenarios reached their expected states with both wheel commands at zero at termination. The full mission simulation completed two deliveries and returned.
+- The current code passed 191 desktop tests. Six departure regressions cover starting before, on and past the box T, repeated-junction rejection, valid optional declarations, compiled route validation, timeout and stop behaviour. All six line-test scenarios reached their expected states with both wheel commands at zero at termination. The full mission simulation completed two deliveries and returned.
 - The 13 staged line-test files match the upload allowlist. The board entry reports that hardware is disabled when the verified configuration module is absent.
 - The previous integration run passed 12 motion scenarios and nine mission integration checks. The payload loss regressions cover loss and unavailable feedback in transit, plus loss at the second depot before unloading. The last case preserves the first completed delivery.
 - Installed MicroPython, wiring, sensor and actuator behaviour, and untethered vehicle runs remain unverified.
