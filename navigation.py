@@ -14,20 +14,34 @@ def validate_route_steps(steps):
     """Validate one route and copy its steps into immutable pairs."""
     if not isinstance(steps, (tuple, list)) or not steps:
         raise ValueError("a route needs a non-empty sequence of steps")
+    normalized = []
     for step in steps:
         if not isinstance(step, (tuple, list)) or len(step) != 2:
             raise ValueError("route steps must be (event, action/marker) pairs")
         kind, value = step
-        if kind == "JUNCTION" and value in DIRECTIONS:
-            continue
-        if kind == "MANEUVER" and value == "UTURN":
-            continue
-        if kind == "MARKER" and isinstance(value, str) and value:
-            continue
-        raise ValueError("invalid symbolic route step")
+        if kind in ("CHECKED_JUNCTION", "OPTIONAL_JUNCTION"):
+            if not isinstance(value, (tuple, list)) or len(value) != 2:
+                raise ValueError("checked junction requires (direction, branches)")
+            direction, branches = value
+            if (not isinstance(branches, (tuple, list)) or direction not in branches
+                    or any(branch not in DIRECTIONS for branch in branches)
+                    or len(set(branches)) != len(branches)):
+                raise ValueError("invalid checked junction branches")
+            value = (direction, tuple(sorted(branches)))
+            if kind == "OPTIONAL_JUNCTION" and (normalized or direction != "STRAIGHT"):
+                raise ValueError("optional junction must be a straight departure at step zero")
+        elif not ((kind == "JUNCTION" and value in DIRECTIONS)
+                  or (kind == "MANEUVER" and value == "UTURN")
+                  or (kind == "MARKER" and isinstance(value, str) and value)):
+            raise ValueError("invalid symbolic route step")
+        normalized.append((kind, value))
+    if normalized[0][0] == "OPTIONAL_JUNCTION":
+        if (len(normalized) < 3 or normalized[1][0] != "CHECKED_JUNCTION"
+                or normalized[0][1][1] == normalized[1][1][1]):
+            raise ValueError("optional departure needs a distinct checked junction next")
     if steps[-1][0] != "MARKER":
         raise ValueError("a route must finish at an observable arrival/alignment event")
-    return tuple(tuple(step) for step in steps)
+    return tuple(normalized)
 
 
 class EventNavigation:
@@ -93,7 +107,7 @@ class EventNavigation:
         self._turn_since = None
         self._lost_since = None
         self._turning = False
-        self._junction_armed = False
+        self._junction_armed = self._steps[0][0] == "OPTIONAL_JUNCTION"
         self._clear_count = 0
         self._junction_key = None
         self._junction_count = 0
@@ -169,13 +183,31 @@ class EventNavigation:
                     if self._marker_count >= self.event_confirmations:
                         self._advance(now)
                     return self.status
+                if (expected in self._marker_ready
+                        and self._target == self._parking_target
+                        and self._index == len(self._steps) - 1
+                        and expected == getattr(self.motion, "home_marker", None)
+                        and frame.get("parking_approach") == expected
+                        and branches is not None and "STRAIGHT" in branches):
+                    # The center junction lies inside the box. A verified approach
+                    # can continue straight while the whole body is still entering.
+                    self._lost_since = None
+                    self.motion.follow_line()
+                    return self.status
             if branches is not None and self._junction_armed:
                 key = tuple(sorted(branches))
                 self._junction_count = self._junction_count + 1 if key == self._junction_key else 1
                 self._junction_key = key
                 self.motion.stop()
                 if self._junction_count >= self.event_confirmations:
-                    if kind != "JUNCTION":
+                    if kind == "OPTIONAL_JUNCTION" and key != expected[1]:
+                        self._advance(now)
+                        kind, expected = self._steps[self._index]
+                    if kind in ("CHECKED_JUNCTION", "OPTIONAL_JUNCTION"):
+                        expected, required_branches = expected
+                        if key != required_branches:
+                            return self._fail("junction branches do not match the route")
+                    elif kind != "JUNCTION":
                         return self._fail("unexpected junction; route context is not established")
                     if expected not in branches:
                         return self._fail("required branch is unavailable: " + expected)

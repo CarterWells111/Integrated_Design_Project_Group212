@@ -1,4 +1,4 @@
-"""Run A and B together with synthetic sensor sequences and wheel outputs."""
+"""Run integrated motion and cargo with synthetic sensor data and wheel outputs."""
 
 from config import Limits
 from interfaces import NORTH, SOUTH

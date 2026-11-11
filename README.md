@@ -2,19 +2,18 @@
 
 Cambridge Engineering IDP, Michaelmas 2, 2026. We are building an autonomous guided vehicle (AGV) that collects packages, identifies their magnetic polarity and delivers them to the correct storage locations.
 
-The team currently has **two software developers**. This README records the course requirements, our proposed development setup, responsibilities and accelerated milestones.
+Track implementation, verification and pending hardware work in [Software progress](docs/STATUS.md).
 
-**Current status:** A's cargo, grab/drop and indicators work with B's calibrated line following, feedback turns, route coverage checks and parking in desktop integration. Hardware bring-up, real route signals and physical validation remain open.
+The [16 November line test](line_test_1116/README.md) has a dedicated route, entry point and board upload guide. Its route goes from the start box via B3L and Loading 4 back to the start box.
 
-## Start here: Software A, phase 1
+## Project guides
 
-- [A's phase-1 checklist (Chinese)](docs/PHASE1.md)
-- [A's cargo, grabber and indicators: configuration and testing (Chinese)](docs/A_SUBSYSTEMS.md)
-- [B's motion, routes and parking: configuration and testing (Chinese)](docs/B_SUBSYSTEMS.md)
-- [Course/platform evidence and software constraints](docs/CONSTRAINTS.md)
-- [Sensor/event-driven adaptive navigation (Chinese)](docs/ADAPTIVE_NAVIGATION.md)
-- [A/B interface contract and state diagram](docs/INTERFACES.md)
-- [Working status and verification](docs/STATUS.md)
+- [Hardware bring-up checklist](docs/PHASE1.md)
+- [Cargo, grabber and indicators](docs/CARGO.md)
+- [Motion, routes and parking](docs/MOTION.md)
+- [Course and platform constraints](docs/CONSTRAINTS.md)
+- [Sensor-driven adaptive navigation](docs/ADAPTIVE_NAVIGATION.md)
+- [Software interfaces and mission state diagram](docs/INTERFACES.md)
 
 From the repository root, with desktop Python 3 available:
 
@@ -24,11 +23,12 @@ python -m tools.simulate
 python -m tools.simulate_navigation
 python -m tools.simulate_cargo
 python -m tools.simulate_motion
+python -m tools.simulate_line_test_1116
 ```
 
 The simulation covers two synthetic packages, N/S destination selection and return. It is not a physical trial. Additional scenarios: `--scenario empty`, `--scenario unknown`, `--scenario stop`, and `--scenario timeout` (the timeout demonstration intentionally exits with code 1).
 
-`tools.simulate_cargo` exercises the new A controllers using synthetic raw Hall/presence readings, actuator and held-cargo feedback. Its scenarios include `noise`, `empty`, `unknown`, `stop`, `stalled`, `no_feedback`, and `release_failed`; the last three intentionally fault and exit 1. Calibration bands, logical actuator targets and amber policy in this demonstration are fictitious. The real grabber type is not yet confirmed.
+`tools.simulate_cargo` exercises cargo recognition and manipulation using synthetic raw Hall/presence readings, actuator and held-cargo feedback. Its scenarios include `noise`, `empty`, `unknown`, `stop`, `stalled`, `no_feedback`, and `release_failed`; the last three intentionally fault and exit 1. Calibration bands, logical actuator targets and amber policy in this demonstration are fictitious. The real grabber type is not yet confirmed.
 
 `python main.py` displays a safe, hardware-disabled message. `tools/probe_runtime.py` can be explicitly run on the controller to inspect firmware without configuring pins. Do not automatically upload this entire development repository.
 
@@ -36,7 +36,7 @@ Navigation does not require manual field dimensions or actual body-size inputs. 
 
 ## Course requirements
 
-These requirements come from the supplied M2 task document and introductory lecture. Team choices and internal targets are labelled separately below. Check Moodle and demonstrator clarifications for updates.
+These requirements come from the supplied M2 task document and introductory lecture. The development setup below includes team choices. Check Moodle and demonstrator clarifications for updates.
 
 | Area | Course requirement |
 | --- | --- |
@@ -95,42 +95,31 @@ Moodle's **Getting Started - Software Pico** page explicitly identifies Raspberr
 
 Begin with the supplied firmware and examples. Agree any firmware replacement with the demonstrator after checking compatibility and preserving the course support files.
 
-## Two-person software ownership
-
-The allocation below is the proposed working split. Both developers implement, test and document their own modules, and jointly validate the complete robot.
-
-| Owner | Responsibilities | Main deliverables |
-| --- | --- | --- |
-| **Software A: mission, cargo and integration lead** | Main state machine; pickup/delivery selection; package presence and polarity; grabber sequencing; indicators; start/stop supervision; timeouts and retries; optional traffic-light logic; integration | Mission flowchart, cargo/indicator modules, integrated program, end-to-end test evidence and operating instructions |
-| **Software B: motion and navigation lead** | Motor control; line-sensor calibration; line following; junction detection and turns; ramp/load speed profiles; route-node map and paths; arrival/parking; lost-line recovery | Motion/navigation modules, route map, calibration data and navigation test evidence |
-
-Joint hardware interfaces:
-
-- Software B + chassis lead: wheel geometry, motor directions, sensor placement, stopping distance and ramp behaviour.
-- Software A + grabber lead: pickup alignment, actuator limits, loading/unloading heights and grip/release sequence.
-- Both + electronics lead: supply, isolation, pinout, signal polarity, buttons and available sensor feedback.
-- Agree handover dates for a drivable chassis, usable grabber and stable wiring. Full-delivery milestones depend on these assemblies being available.
-
 ## Software structure and interfaces
 
-The phase-1 framework currently contains:
+The software separates mission logic, hardware interfaces and board entry points.
 
 ```text
-main.py               # Safe default entry point; reusable cooperative loop
+main.py               # Hardware-disabled repository entry point
+runtime.py            # Cooperative loop shared by mission and line test
 mission.py            # Overall task states, bounded retries, stops and timeouts
-interfaces.py         # Shared A/B method contracts and status constants
+interfaces.py         # Shared method contracts and status constants
 config.py             # Plan/limits; hardware pin map remains unconfigured
 timing.py             # MicroPython tick timing and desktop fallback
-navigation.py         # Sensor-event execution of symbolic routes; no metric map
+navigation.py         # Sensor-event execution of symbolic routes
+motion.py             # Line following, turns, alignment and parking
+cargo.py              # Polarity recognition and feedback-driven grab/drop
+indicators.py         # Non-blocking polarity and operating lights
+line_test_1116/       # Standalone 16 November route and board launcher
 drivers/simulated.py  # Synthetic navigation, cargo and indicator adapters
 tools/simulate.py     # Desktop scenarios; no physical hardware
 tools/simulate_navigation.py # Same logical route with different event spacing
 tools/probe_runtime.py # Explicit runtime inspection; no GPIO/PWM setup
 tests/                # Desktop behaviour and shutdown tests
-docs/                 # Constraints, A checklist, interface/state diagram, status
+docs/                 # Technical guides and shared software progress
 ```
 
-Real cargo/indicator and Motion adapters are later implementation work. `EventNavigation` already implements the navigation contract over B's sensor/steering interface. Confirm the [interface draft](docs/INTERFACES.md) together before hardware integration.
+The portable controllers run against synthetic inputs on a desktop. Real adapters need verified wiring and calibrated sensor feedback. See the [interface contract](docs/INTERFACES.md) for the required behaviour.
 
 | Interface | Contract |
 | --- | --- |
@@ -143,7 +132,7 @@ Real cargo/indicator and Motion adapters are later implementation work. `EventNa
 | `cargo.stop()` | Cancel the sequence and place the actuator in its mechanically agreed safe state. |
 | `indicators.set_state(state, polarity)` / `update()` / `stop()` | Record the mission mode, service non-blocking indication and apply the clarified stop policy. |
 
-Mission A selects destinations; navigation B determines how to reach them. Keep motor output ownership inside the motion module. Both owners use the same target identifiers, status values, stop handling and configuration.
+The mission selects destinations, navigation executes routes and motion commands the wheels. All modules use the shared target identifiers, status values and configuration.
 
 The initial mission flow is:
 
@@ -158,76 +147,6 @@ Navigation's arrival at home includes stopping fully within the start box; a sep
 Determine the inspection position from actual magnetic-sensor performance. Empty locations, uncertain polarity, lost lines, route timeouts and failed action sequences need explicit outcomes and bounded retries. Define what the available sensors can actually confirm; an actuator command alone is not proof that a package was collected.
 
 Every active state must service stop requests. Use incremental updates and elapsed-time checks so movement, grabber actions and traffic-light waiting remain interruptible. On an unhandled error, stop motion and cancel active actions safely.
-
-## Accelerated internal milestones
-
-These are **team targets, not additional course deadlines**. Dates are in 2026, Europe/London. All checkboxes start unchecked; no completion is implied.
-
-The original hardware milestones below remain unchecked. Completed framework preparation and pending physical checks are tracked separately in [PHASE1.md](docs/PHASE1.md).
-
-### Phase 1: environment and component bring-up - by 6 November
-
-- [ ] A: agree mission states, target/status identifiers and module interfaces with B.
-- [ ] A: read magnetic-sensor values, exercise the grabber and indicators, and establish which feedback is available.
-- [ ] B: verify motor direction, raw line readings, basic movement and stopping on the practice chassis.
-- [ ] Both + electronics lead: confirm firmware, required libraries, pinout, isolation and programming connection.
-- [ ] Both: create a shared task list and record chassis/grabber/wiring handover dates.
-- [ ] A/B: agree the logical junction/station sequence and the real observations that identify branches, turns and arrival; no metric field map is required.
-
-**Acceptance:** repeatable component checks and a documented working development connection, with start/stop behaviour demonstrated; agreed event/target contracts and a simulated logical route. Real sensor/actuator behaviour is verified on the available hardware.
-
-### Phase 2: navigation and cargo working together - by 10 November
-
-- [ ] B: follow a fixed practice route, detect required junctions and stop at an agreed target.
-- [ ] A: run polarity classification and a bounded pickup/drop sequence on the available mechanism.
-- [ ] A: connect navigation and cargo to one main state machine.
-- [ ] Both: prepare the first mentor update, including the two-slide summary, Gantt chart and teamwork-session update.
-
-**Acceptance:** both modules run from the same program; transitions, stop requests and timeouts can be demonstrated. If the grabber is not ready, record navigation and bench-test results separately.
-
-### Phase 3: own chassis and first autonomous delivery - by 13 November
-
-- [ ] B + chassis lead: move line following/navigation to the team's own chassis and calibrate it.
-- [ ] A/B: tune real line/branch recognition, feedback turns, stopping and grabber alignment on this chassis; mechanics checks fit and package handling against course limits.
-- [ ] A + grabber lead: integrate inspection, pickup, delivery selection and unloading.
-- [ ] Both: complete one autonomous correct delivery with the actual mechanism, subject to hardware availability.
-- [ ] Both: repeat the required line-following route five times and record results; target five consecutive successes.
-
-**Acceptance:** own-chassis readiness for the 16 November line-following test, plus evidence of the first complete delivery when the hardware is available. List any remaining blocker and its owner.
-
-### Phase 4: multiple deliveries and return - by 20 November
-
-- [ ] Complete the official line-following test and first peer assessment.
-- [ ] Return the practice chassis by 19 November.
-- [ ] A: handle both polarities, empty pickup positions, next-package selection and return conditions.
-- [ ] A + grabber lead: repeat pickup and unloading with the available range of package sizes.
-- [ ] B: validate loaded turns, ramps, multiple destinations and parking inside the start box.
-- [ ] Both: complete two correct deliveries and return, and begin full five-minute simulations.
-
-**Acceptance:** end-to-end test records, a grab-test-ready mechanism and a prioritised failure list.
-
-### Phase 5: first competition baseline - 23 to 27 November
-
-- [ ] Complete the official grab test on 23 November.
-- [ ] By 25 November, repeat the two-delivery-and-return mission and save a known working code/configuration version.
-- [ ] Test north/south packages, empty locations, loaded/unloaded travel, stop requests and available table variations.
-- [ ] Attend the first competition on 26 November and record observed failures.
-- [ ] Add IR traffic-light behaviour when the basic mission is reliable and there is time to verify it.
-
-**Acceptance:** a repeatable autonomous baseline, recorded five-minute runs and fixes prioritised by their effect on successful deliveries.
-
-### Phase 6: final demonstration, competition and submission - 30 November to 7 December
-
-- [ ] By 30 November, stabilise code/configuration, prepare the presentation and save a recoverable working version.
-- [ ] Target at least four successful complete missions in five recorded trials, using a defined package scenario.
-- [ ] Rehearse the ten-minute group presentation and explain software design choices and test evidence.
-- [ ] Capture final wiring/mechanism photos, versions and test results before robot hand-in.
-- [ ] Complete the presentation on 1 December and hand in the robot before noon on 2 December.
-- [ ] Attend the final competition on 2 December.
-- [ ] Check the submitted source, flowchart, mechanical/electrical documentation and parts lists against the final robot.
-- [ ] Submit technical documentation and peer assessment 2 by 16:00 on 7 December.
-
-**Acceptance:** a documented final configuration, complete submission and honest reporting of any unresolved limitation.
 
 ## Official course dates
 
@@ -248,16 +167,11 @@ These dates are transcribed from the supplied M2 2026 documents. Times are local
 
 The introductory lecture assessment table contains a conflicting first-competition month. This README uses **26 November**, which agrees with the task timetable and introductory key-dates slide.
 
-## Daily integration and test evidence
+## Test records
 
-- Start with a short check-in: today's result, current blocker and required teammate/hardware support.
-- Reserve approximately 30 minutes at the end of each lab day for integration on the actual robot.
-- Work on small branches and review changes to shared interfaces together. Keep `main` in an understood state and record the tested revision/configuration.
-- The developer using the robot owns that test session; agree hardware access and uploads so both developers know which version is running.
-- Record: date, software revision, calibration/configuration, scenario, result, failure location and next action. Distinguish bench tests, desktop checks and full autonomous runs.
-- Keep photos, route measurements and documentation current throughout the project. Desktop logic tests complement physical checks; all hardware-dependent behaviour needs robot testing.
+Record the revision, calibration, scenario, result and failure location for each test. Distinguish desktop simulation, bench checks and autonomous vehicle runs. Keep the latest shared result and pending checks in [Software progress](docs/STATUS.md).
 
-## Clarifications needed before implementation
+## Hardware and course clarifications
 
 - [ ] Verify the actual PicoBot/carrier revision, installed firmware and needed support-library versions against the course's confirmed Pico W platform.
 - [ ] Confirm sensor models, pin assignments, signal levels/polarity, actuator limits and available feedback.
@@ -274,4 +188,4 @@ Course requirements and dates were checked against the supplied documents on 5 N
 
 The source PDFs are course materials held outside this repository. Consult Moodle for the authoritative copies and clarifications.
 
-Tool references: [Thonny](https://thonny.org/), [Thonny MicroPython guide](https://github.com/thonny/thonny/wiki/MicroPython), [MicroPython documentation](https://docs.micropython.org/), [CPython differences](https://docs.micropython.org/en/latest/genrst/) and [mpremote](https://docs.micropython.org/en/latest/reference/mpremote.html). Tool recommendations and the internal plan are team proposals rather than course mandates.
+Tool references: [Thonny](https://thonny.org/), [Thonny MicroPython guide](https://github.com/thonny/thonny/wiki/MicroPython), [MicroPython documentation](https://docs.micropython.org/), [CPython differences](https://docs.micropython.org/en/latest/genrst/) and [mpremote](https://docs.micropython.org/en/latest/reference/mpremote.html). Tool recommendations reflect the team’s development setup.

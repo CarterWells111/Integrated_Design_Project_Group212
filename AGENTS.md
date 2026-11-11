@@ -1,9 +1,9 @@
 # Project working rules
 
-## Scope and ownership
+## Documentation and scope
 
-- Software A owns the mission state machine, cargo handling, indicators and integration.
-- Software B owns motion, line following, routes, arrival and parking.
+- Write project documentation, development notes and code comments in English.
+- Track overall software progress in `docs/STATUS.md`. Describe work by subsystem and verification result.
 - Read `docs/STATUS.md`, `docs/CONSTRAINTS.md` and `docs/INTERFACES.md` before changing behaviour.
 - Keep changes local until the user explicitly requests a remote update. Do not push, open PRs or change GitHub settings as part of local development.
 
@@ -11,7 +11,7 @@
 
 - Robot-facing modules must use portable MicroPython syntax and supported libraries. Keep CPython-only tooling under `tools/` and `tests/`.
 - Do not guess a controller revision, firmware, pin map, sensor API, actuator limit or motor polarity. The supplied board/support libraries must be checked first.
-- Importing modules and running `main.py` must not move hardware. Phase 1 has no real hardware backend.
+- Importing modules and running the repository-root `main.py` must leave hardware disabled. The separate line-test board entry requires verified hardware configuration and explicit enablement.
 - Keep hardware operations behind the interfaces; motion owns drive outputs. Hardware adapters must return promptly so stop requests can be serviced.
 - Stop is latched for the current mission. No automatic restart after STOPPED or FAULT.
 - Timeouts and uncertain readings must have bounded outcomes. Use clock differences compatible with MicroPython tick wraparound.

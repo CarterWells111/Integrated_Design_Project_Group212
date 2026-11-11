@@ -1,4 +1,4 @@
-"""Software A's non-blocking indicators; no pins are allocated here."""
+"""Non-blocking indicators with caller-supplied outputs."""
 
 from interfaces import NORTH, SOUTH
 

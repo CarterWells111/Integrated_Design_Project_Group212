@@ -1,4 +1,4 @@
-"""Mission integration with the new A controllers and synthetic port data."""
+"""Mission integration with cargo controllers and synthetic port data."""
 
 import unittest
 

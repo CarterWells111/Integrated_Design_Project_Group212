@@ -142,6 +142,7 @@ class LineMotion:
             "line_visible": track,
             "branches": self._junctions.get(pattern),
             "marker": marker,
+            "parking_approach": station if aligned and station == self.home_marker and not parked else None,
             "stationary": raw["stationary"],
             "blocked": raw["blocked"],
             "line_error": error if track else None,
