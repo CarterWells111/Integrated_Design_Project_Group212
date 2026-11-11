@@ -159,7 +159,8 @@ class EventNavigation:
             if branches is None:
                 self._junction_count = 0
                 self._junction_key = None
-                self._clear_count = self._clear_count + 1 if frame["line_visible"] else 0
+                cleared = frame.get("junction_clear", frame["line_visible"])
+                self._clear_count = self._clear_count + 1 if cleared else 0
                 if self._clear_count >= self.event_confirmations:
                     self._junction_armed = True
             else:
@@ -198,7 +199,9 @@ class EventNavigation:
                 key = tuple(sorted(branches))
                 self._junction_count = self._junction_count + 1 if key == self._junction_key else 1
                 self._junction_key = key
-                self.motion.stop()
+                hold = getattr(self.motion, "hold_junction", self.motion.stop)
+                if hold() == ERROR:
+                    return self._fail("junction search lost its line reference or exceeded its limits")
                 if self._junction_count >= self.event_confirmations:
                     if kind == "OPTIONAL_JUNCTION" and key != expected[1]:
                         self._advance(now)
@@ -211,7 +214,12 @@ class EventNavigation:
                         return self._fail("unexpected junction; route context is not established")
                     if expected not in branches:
                         return self._fail("required branch is unavailable: " + expected)
-                    self._begin_turn(expected, now)
+                    self._begin_turn(expected, now, key)
+                return self.status
+            if (self._junction_armed and kind in ("JUNCTION", "CHECKED_JUNCTION", "OPTIONAL_JUNCTION")
+                    and frame.get("junction_probe")):
+                if self.motion.search_for_junction() == ERROR:
+                    return self._fail("junction search ended without a usable line reference or branch")
                 return self.status
             if frame["line_visible"] or branches is not None:
                 self._lost_since = None
@@ -226,8 +234,12 @@ class EventNavigation:
             return self._fail("motion adapter failure: " + str(exc))
         return self.status
 
-    def _begin_turn(self, direction, now):
-        self.motion.begin_turn(direction)
+    def _begin_turn(self, direction, now, branches=None):
+        prepare = getattr(self.motion, "begin_junction_turn", None)
+        if branches is not None and prepare is not None:
+            prepare(direction, branches)
+        else:
+            self.motion.begin_turn(direction)
         self._turning = True
         self._turn_since = now
         self._junction_armed = False
@@ -245,7 +257,8 @@ class EventNavigation:
             self._clear_count = 0
             self._advance(now)
         elif status != RUNNING:
-            return self._fail("turn adapter reported " + str(status))
+            reason = getattr(self.motion, "turn_error", None)
+            return self._fail(reason or "turn adapter reported " + str(status))
         return self.status
 
     def _advance(self, now):

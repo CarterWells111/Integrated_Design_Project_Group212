@@ -64,16 +64,18 @@ Design constraints that affect software testing:
 
 | Component | Recommended setup | Requirement status |
 | --- | --- | --- |
-| Robot runtime | Course PicoBot based on Raspberry Pi Pico W; MicroPython RP2 port | Platform confirmed from Moodle; installed firmware and required library versions need lab verification |
+| Robot runtime | Raspberry Pi Pico 2 (RP2350) with MicroPython v1.29.0, build `RPI_PICO2` | Confirmed on the bench on 11 November 2026. Verify support libraries and program execution on the board. |
 | Editor and board console | [Thonny](https://thonny.org/) for an initial MicroPython connection, REPL access and file transfer | Team recommendation; confirm compatibility with the supplied controller |
-| Alternative editor | VS Code with the optional Python/Pylance/MicroPico recommendations in `.vscode/extensions.json`, or another preferred editor | School examples include VS Code configuration; actual board transfer/REPL must be verified |
+| Alternative editor | VS Code with the optional Python, Pylance and MicroPico extensions and `.vscode/settings.json` | Verify the editor connection and file transfer on the board. |
 | Version control | Git and this shared GitHub repository | Team workflow |
 | Laptop-only tests | CPython 3 for hardware-independent logic, using fake hardware inputs | Optional; desktop success does not establish MicroPython or hardware compatibility |
 | Command-line device access | [mpremote](https://docs.micropython.org/en/latest/reference/mpremote.html), if compatible with the supplied controller | Optional development tool, not needed for autonomous operation |
 
 MicroPython has a smaller library and implementation differences from CPython. Use the documentation for the actual installed firmware; do not assume desktop Python packages or syntax are available on the robot. See the [official compatibility documentation](https://docs.micropython.org/en/latest/genrst/).
 
-Moodle's **Getting Started - Software Pico** page explicitly identifies Raspberry Pi Pico W as the PicoBot's base. The linked [Cambridge Engineering example repository](https://github.com/CambridgeEngineering/PartIB-Integrated-Design-Project) contains component examples, optional VS Code/MicroPico configuration and sensor libraries. The installed firmware release, carrier revision and our actual GPIO wiring still need verification. Example pin values are not a confirmed vehicle pin map. See the [source findings and constraints](docs/CONSTRAINTS.md) before selecting drivers or changing firmware.
+The bench also confirmed the drive motor pins and mirrored wheel directions. The remaining wiring, sensor feedback and stopping performance need verification. See the [bench evidence](docs/STATUS.md#hardware-evidence-bench-11-november-2026) and [hardware constraints](docs/CONSTRAINTS.md).
+
+Use the scripts in `hardware_tests/` for individual component checks on the board. The directory added in PR #6 includes course examples and sensor libraries. Check example pin assignments against the actual wiring. Use the standalone line test's allowlisted upload for the route program. [Bench test guide](hardware_tests/README.md)
 
 ### First connection checklist
 
@@ -116,6 +118,7 @@ tools/simulate.py     # Desktop scenarios; no physical hardware
 tools/simulate_navigation.py # Same logical route with different event spacing
 tools/probe_runtime.py # Explicit runtime inspection; no GPIO/PWM setup
 tests/                # Desktop behaviour and shutdown tests
+hardware_tests/       # Individual component checks run on the Pico
 docs/                 # Technical guides and shared software progress
 ```
 
@@ -173,7 +176,7 @@ Record the revision, calibration, scenario, result and failure location for each
 
 ## Hardware and course clarifications
 
-- [ ] Verify the actual PicoBot/carrier revision, installed firmware and needed support-library versions against the course's confirmed Pico W platform.
+- [ ] Confirm the PicoBot carrier revision and verify the required support libraries on the confirmed Pico 2 firmware.
 - [ ] Confirm sensor models, pin assignments, signal levels/polarity, actuator limits and available feedback.
 - [ ] Resolve yellow/amber-light behaviour with a demonstrator: task page 4 says it must show whenever powered, while the scoring table on page 5 requires it off in the start area.
 - [ ] Confirm the pickup/depot node map and any task-rule updates in Moodle.
