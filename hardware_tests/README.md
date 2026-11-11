@@ -15,7 +15,7 @@ desktop tests in `tests/`, which use synthetic readings and must not be uploaded
 - Do not copy the repository's `main.py` to the board unless you intend it to run:
   the Pico runs `main.py` automatically at power-up.
 - GPIO numbers in the scripts are example connections, not our confirmed pin map.
-- `test_servo.py` and `test_button_LED.py` loop at module scope: never import them from
+- `test_servo.py` loops at module scope: never import it from
   mission code.
 - Do not upload the whole repository to the board.
 
