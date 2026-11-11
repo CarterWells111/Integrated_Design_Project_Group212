@@ -1,6 +1,6 @@
 # Software progress
 
-Updated 10 November 2026.
+Updated 11 November 2026.
 
 The full delivery mission and the separate 16 November line-test program run in desktop simulation. Both use the shared runtime and motion components. Board configuration, calibration and physical acceptance are pending.
 
@@ -16,6 +16,13 @@ The full delivery mission and the separate 16 November line-test program run in 
 | Indicators | Red for north and green for south, with mutually exclusive outputs and configurable amber behaviour. | Verify isolated outputs and confirm the amber policy for the start area. |
 | Optional traffic-light scoring | Pending. | Confirm the course IR receiver and signal before implementing or testing it. |
 
+## Hardware evidence (bench, 11 November 2026)
+
+- Controller REPL reports `MicroPython v1.29.0 on 2026-08-24; Raspberry Pi Pico2 with RP2350` (build `RPI_PICO2`). PicoBot - Getting Started also states RP2350 (Pico 2). This supersedes the earlier Pico W / RP2040 assumption; the installed build is not the Wi-Fi variant.
+- Drive motors: motor 3 (DIR GP4, PWM GP5) is the **right** wheel; motor 4 (DIR GP7, PWM GP6) is the **left** wheel. Each motor ran forward and reverse on its own and both ran together.
+- The motors are mirrored. Vehicle forward = motor 3 `Forward()` + motor 4 `Reverse()`, i.e. `right_forward_sign = +1`, `left_forward_sign = -1` (with `Forward()` = DIR 0). Confirmed with `hardware_tests/test_motor.py::test_drive_straight()`: the vehicle drove forward, then backward.
+- Not yet measured: straight-line drift between the two motors, speed at a given duty, stopping distance.
+
 ## Verification
 
 - The current code passed 191 desktop tests. Six departure regressions cover starting before, on and past the box T, repeated-junction rejection, valid optional declarations, compiled route validation, timeout and stop behaviour. All six line-test scenarios reached their expected states with both wheel commands at zero at termination. The full mission simulation completed two deliveries and returned.
@@ -25,6 +32,6 @@ The full delivery mission and the separate 16 November line-test program run in 
 
 ## Next checks
 
-1. Confirm the PicoBot carrier, installed firmware, pins, isolation and feedback signals with the [hardware bring-up checklist](PHASE1.md).
+1. Controller, firmware and drive-motor pins are confirmed (see Hardware evidence). Confirm the remaining pins, isolation and feedback signals with the [hardware bring-up checklist](PHASE1.md).
 2. Calibrate steering and verify stop, branch recognition, alignment and full-box parking. Use the [16 November route and upload guide](../line_test_1116/README.md) for the first untethered run.
 3. Verify the grabber, presence and polarity sensing, live grip and indicators. Run the full delivery mission through two deliveries and return, then record the revision, calibration and results.
