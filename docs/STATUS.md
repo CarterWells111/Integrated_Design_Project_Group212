@@ -25,6 +25,7 @@ The full delivery mission and the separate 16 November line-test program run in 
 
 ## Verification
 
+- The separate hand-push check reads four digital GPIOs and prints the signed wheel commands from the line-test controller. The local suite passed 209 desktop tests, including a hand-push replay of steering, reversing, pivoting and stopping. The standalone manual_push.py bundle passed the same controller replay. Live sensor readings remain to be checked on the chassis.
 - The current code passed 208 desktop tests, including digital input ordering and bench-mapped PWM/DIR commands with fake hardware. All 12 line-test scenarios reached their expected states with both wheel commands at zero. Normal, noisy branch, corner probe and overshoot replays completed the route. Both competition simulations completed two deliveries and returned.
 - All 14 staged line-test files match their source files. The board entry reports that hardware is disabled when the verified configuration module is absent.
 - The previous integration run passed 12 motion scenarios and nine mission integration checks. The payload loss regressions cover loss and unavailable feedback in transit, plus loss at the second depot before unloading. The last case preserves the first completed delivery.
