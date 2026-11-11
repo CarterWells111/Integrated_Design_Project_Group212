@@ -2,9 +2,9 @@
 
 from interfaces import NORTH, SOUTH
 
-# Confirmed by Moodle's 'Getting Started - Software Pico' page.
-CONTROLLER_FAMILY = "PicoBot based on Raspberry Pi Pico W (RP2040)"
-FIRMWARE_VERSION = None  # Read from the actual controller.
+# Confirmed on the bench (REPL, 11 Nov 2026) and by PicoBot - Getting Started.
+CONTROLLER_FAMILY = "PicoBot based on Raspberry Pi Pico 2 (RP2350)"
+FIRMWARE_VERSION = "MicroPython v1.29.0 (RPI_PICO2 build)"
 PIN_MAP = {}  # Agree with electronics; upstream examples are not our wiring.
 AMBER_LIGHT_POLICY = None  # Resolve the task's conflicting start-area wording.
 

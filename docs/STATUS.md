@@ -1,6 +1,6 @@
 # Working status
 
-Updated: 10 November 2026.
+Updated: 11 November 2026.
 
 ## Objective and scope
 
@@ -11,7 +11,7 @@ Navigation still uses sensor events and symbolic routes without mandatory field 
 ## Current decisions
 
 - A owns mission/cargo/indicators; B owns real Motion, line following, route execution, alignment and parking.
-- PicoBot / Pico W / RP2040 platform was confirmed from Moodle. Actual carrier, firmware, pin map and electrical interfaces remain unverified.
+- PicoBot / Pico 2 / RP2350 with MicroPython v1.29.0 confirmed on the bench (see Hardware evidence). Pin map and electrical interfaces beyond the drive motors remain unverified.
 - User confirmed the grabber mechanism is not yet decided. No servo angles, actuator travel, polarity, GPIO or movement timings are guessed.
 - Portable control logic accepts explicit calibration, action sequences and non-blocking feedback ports. Synthetic examples are not robot configuration.
 - N/S classification requires calibrated Hall data and valid presence evidence; neutral/uncertain field does not establish EMPTY.
@@ -21,6 +21,13 @@ Navigation still uses sensor events and symbolic routes without mandatory field 
 - Amber policy remains unresolved by the course wording. The controller requires explicit choices; demo OFF/BLINK/OFF is synthetic only.
 - B uses calibrated per-channel line readings, configured track/junction patterns, proportional wheel correction and four load/terrain speed profiles. The actual sensor layout, route events and motor settings remain to be established on the chassis.
 - An aligned station is a candidate. LineMotion requires a full-parking observation for the home marker. Navigation sends zero and confirms stationary samples before arrival. Turns require feedback for the requested exit and also confirm stationary samples after zero.
+
+## Hardware evidence (bench, 11 November 2026)
+
+- Controller REPL reports `MicroPython v1.29.0 on 2026-08-24; Raspberry Pi Pico2 with RP2350` (build `RPI_PICO2`). PicoBot - Getting Started also states RP2350 (Pico 2). This supersedes the earlier Pico W / RP2040 assumption; the installed build is not the Wi-Fi variant.
+- Drive motors: motor 3 (DIR GP4, PWM GP5) is the **right** wheel; motor 4 (DIR GP7, PWM GP6) is the **left** wheel. Each motor ran forward and reverse on its own and both ran together.
+- The motors are mirrored. Vehicle forward = motor 3 `Forward()` + motor 4 `Reverse()`, i.e. `right_forward_sign = +1`, `left_forward_sign = -1` (with `Forward()` = DIR 0). Confirmed with `hardware_tests/test_motor.py::test_drive_straight()`: the vehicle drove forward, then backward.
+- Not yet measured: straight-line drift between the two motors, speed at a given duty, stopping distance.
 
 ## Software and hardware progress
 
