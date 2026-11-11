@@ -18,3 +18,18 @@ desktop tests in `tests/`, which use synthetic readings and must not be uploaded
 - `test_servo.py` and `test_button_LED.py` loop at module scope: never import them from
   mission code.
 - Do not upload the whole repository to the board.
+
+## Four-sensor hand-push check
+
+Run `python -m tools.build_line_test_upload --manual` to generate `local/line_test_manual_single/manual_push.py`. Copy that file to the Pico file system root and run it in Thonny to enter the four GPIOs at the prompts. The REPL also supports starting it directly with the GPIO tuple below.
+
+```python
+import manual_push
+manual_push.run((front_gpio, rear_gpio, left_gpio, right_gpio))
+```
+
+Replace the four names with the verified GPIO numbers. The digital presets assume white reads `1` and black reads `0`. Check the printed patterns against the track. Output gives vehicle-relative wheel commands in `[-1, 1]`, with positive values for forward wheel rotation. The Pico only configures the four sensor pins as inputs.
+
+Place the car inside the start box facing right in the track diagram and enter `start`. Press Enter to sample a stopped car, or enter `m` while moving it. Follow the printed action in small steps and sample again. `STOP / HOLD` means hold position and resample. For a pivot, sample during rotation before entering `left`, `right` or `uturn` at the observed exit. Enter `rack` or `loading` at the aligned station, `approach` during the aligned return into the box, and `home` once the entire car is inside and stopped. Repeat the label while holding the pose to supply consecutive confirmations. Enter `q` to stop.
+
+The check advances the controller clock by 20 ms per step and uses provisional digital patterns and wheel settings. Operator entries supply motion and position evidence, so the check validates control decisions from observed line readings without measuring real motor timing or autonomous feedback.
