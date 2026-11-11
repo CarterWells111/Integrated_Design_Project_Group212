@@ -20,6 +20,7 @@ UPLOAD_FILES = (
     ("line_test_1116/__init__.py", "line_test_1116/__init__.py"),
     ("line_test_1116/route.py", "line_test_1116/route.py"),
     ("line_test_1116/runner.py", "line_test_1116/runner.py"),
+    ("line_test_1116/track_motion.py", "line_test_1116/track_motion.py"),
 )
 
 

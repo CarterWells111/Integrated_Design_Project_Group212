@@ -48,6 +48,40 @@ class LineCalibration:
         return tuple(pattern), weighted_position / weight if weight else None
 
 
+class FourSensorCalibration:
+    """Calibrate downward-facing front, rear, left and right sensors in that order."""
+
+    channel_count = 4
+
+    def __init__(self, background, line, thresholds):
+        for values in (background, line, thresholds):
+            if (not isinstance(values, (tuple, list)) or len(values) != self.channel_count
+                    or not all(_finite(value) for value in values)):
+                raise ValueError("provide four finite values for each calibration setting")
+        self._background = tuple(background)
+        self._span = tuple(white - floor for white, floor in zip(line, background))
+        if any(not span or not _finite(span) for span in self._span):
+            raise ValueError("each sensor needs distinct finite line and background readings")
+        if any(not 0 < threshold <= 1 for threshold in thresholds):
+            raise ValueError("line thresholds must be in (0, 1]")
+        self._thresholds = tuple(thresholds)
+
+    def read(self, raw):
+        """Return the line pattern and signed steering error from the side sensors."""
+        if (not isinstance(raw, (tuple, list)) or len(raw) != self.channel_count
+                or not all(_finite(value) for value in raw)):
+            raise ValueError("expected four finite front, rear, left and right readings")
+        strengths = tuple(max(0, min(1, (value - floor) / span))
+                          for value, floor, span in zip(raw, self._background, self._span))
+        pattern = tuple(int(strength >= threshold)
+                        for strength, threshold in zip(strengths, self._thresholds))
+        return pattern, strengths[3] - strengths[2] if any(pattern) else None
+
+    def center_pattern(self, pattern):
+        """Require the longitudinal sensors to agree for turn reacquisition."""
+        return pattern[0] == pattern[1] == 1
+
+
 class SpeedProfile:
     """Bounded normalized wheel commands for one load/terrain combination."""
 
@@ -80,7 +114,9 @@ class LineMotion:
     def __init__(self, inputs, drive, calibration, track_patterns, junction_patterns,
                  profiles, *, steer_gain, center_tolerance, approach_power,
                  turn_confirmations, home_marker, uturn_direction):
-        size = len(calibration.positions)
+        size = getattr(calibration, "channel_count", None)
+        if size is None:
+            size = len(calibration.positions)
         self._tracks = set(_line_pattern(pattern, size) for pattern in track_patterns)
         if not self._tracks:
             raise ValueError("configure at least one ordinary line pattern")
@@ -107,6 +143,7 @@ class LineMotion:
         self.inputs = inputs
         self.drive = drive
         self.calibration = calibration
+        self._center_pattern = getattr(calibration, "center_pattern", None)
         self.profiles = dict(profiles)
         self.steer_gain = steer_gain
         self.center_tolerance = center_tolerance
@@ -135,10 +172,14 @@ class LineMotion:
             raise ValueError("invalid alignment, parking or turn feedback")
         pattern, error = self.calibration.read(raw.get("line"))
         track = pattern in self._tracks
+        centered = track and error is not None and abs(error) <= self.center_tolerance
+        if centered and self._center_pattern is not None:
+            centered = self._center_pattern(pattern)
         marker = None
         if aligned and (station != self.home_marker or parked):
             marker = station
         self._frame = {
+            "pattern": pattern,
             "line_visible": track,
             "branches": self._junctions.get(pattern),
             "marker": marker,
@@ -146,6 +187,7 @@ class LineMotion:
             "stationary": raw["stationary"],
             "blocked": raw["blocked"],
             "line_error": error if track else None,
+            "centered": centered,
             "clear_floor": error is None,
             "near_station": station is not None,
             "turn_exit": turn_exit,
@@ -202,7 +244,7 @@ class LineMotion:
             return ERROR
         direction = self._turn
         error = frame["line_error"]
-        centered = error is not None and abs(error) <= self.center_tolerance
+        centered = frame["centered"]
         if direction == "STRAIGHT":
             # A centered sample while stopped can be a junction-pattern dropout.
             if frame["branches"] is not None:
