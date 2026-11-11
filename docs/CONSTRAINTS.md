@@ -1,13 +1,13 @@
 # Software constraints and evidence
 
-Checked on 5 November 2026. Keep course rules, upstream examples and team design decisions separate.
+Course sources checked on 5 November 2026. Hardware bench evidence added on 11 November 2026.
 
 ## Confirmed course/platform facts
 
 | Fact | Evidence | Consequence |
 | --- | --- | --- |
 | Robot software uses MicroPython; IDE is selectable | Introductory lecture, page 28 | Use the board runtime; VS Code and Thonny are editor/connection choices |
-| The course PicoBot is based on Raspberry Pi Pico W, using RP2040 | Moodle, Getting Started - Software Pico | Target the RP2 platform; still read the installed firmware version and check the actual assembly |
+| The PicoBot uses a Raspberry Pi Pico 2 (RP2350) running MicroPython v1.29.0, build `RPI_PICO2` | Controller REPL on 11 November 2026 and PicoBot - Getting Started | Use the installed Pico 2 firmware as the baseline for board tests. |
 | Course examples are published by Cambridge Engineering | Moodle, Getting your project started, linking to the upstream repository below | Use the examples to understand interfaces and lab bring-up |
 | No incoming data or physical assistance after start | M2 task, page 4 | The deployed mission must run independently of a host computer |
 | N packages go left, S packages right, viewed facing the traffic lights | M2 task, page 1 | Preserve pickup/deck context when selecting one of the depots |
@@ -17,15 +17,19 @@ Checked on 5 November 2026. Keep course rules, upstream examples and team design
 
 The magnetic sensor needs calibrated polarity and presence logic. A field near its neutral value does not, by itself, prove a pickup bay is empty.
 
+The bench confirmed motor 4 on the left wheel (DIR GP7, PWM GP6) and motor 3 on the right wheel (DIR GP4, PWM GP5). The vehicle forward signs are left `-1` and right `+1`, relative to the motor driver's `Forward()` convention of DIR 0. The motor example uses 1 kHz PWM. Drift, speed versus duty and stopping distance still need measurements. [Bench evidence](STATUS.md#hardware-evidence-bench-11-november-2026)
+
 ## Mechanical limits and adaptive navigation
 
-The vehicle is not built and no dimensioned field drawing is available. Task page 3 supplies body limits (200 mm length, 180 mm width with the grabbing-mechanism exception), 1000 g maximum mass and an 800 g preferred target. Task page 2 gives approximately 50 +/- 10 mm package sides; task page 1 limits transport lift to 30 mm. These are constraints, not measurements of our robot or field.
+Task page 3 supplies body limits (200 mm length, 180 mm width with the grabbing-mechanism exception), 1000 g maximum mass and an 800 g preferred target. Task page 2 gives approximately 50 +/- 10 mm package sides; task page 1 limits transport lift to 30 mm. These are course design limits.
 
 The user explicitly wants navigation code to adapt without manual dimensions. Use sensor events and symbolic route context as described in [ADAPTIVE_NAVIGATION.md](ADAPTIVE_NAVIGATION.md). `config.COURSE_LIMITS` records design limits only; no metric map, physical profile or actual body dimensions are required by the software. Mechanical fit, sensor/actuator behaviour and stopping still require real validation.
 
 ## Upstream evidence relevant to bring-up
 
 Upstream: [CambridgeEngineering/PartIB-Integrated-Design-Project](https://github.com/CambridgeEngineering/PartIB-Integrated-Design-Project).
+
+PR #6 copied the course's component scripts and supporting libraries into `hardware_tests/` for individual checks on the Pico. The `tests/` directory runs on a desktop, and the 16 November route has a separate upload allowlist. [Bench test guide](../hardware_tests/README.md)
 
 - `sw/.vscode/extensions.json` recommends Python, Pylance and the MicroPico extension identified by `paulober.pico-w-go` (among its recommendations). This project shares optional recommendations only; it does not install extensions or automatically synchronise to a board.
 - `sw/test_motor.py` shows direction plus PWM control and initial zero duty. `sw/test_linear_actuator.py` demonstrates the same interface pattern for an actuator.
@@ -55,12 +59,12 @@ Moodle's data-sheet folder lists DRV5055-Q1 Hall-sensor information, TSOP4838 IR
 
 ## Unresolved before real adapters
 
-- Installed MicroPython release, course support files, PicoBot/carrier revision and actual connection workflow.
-- Wiring, signal voltage/polarity, pin assignments, sensor models and motor directions.
+- Course support file compatibility, PicoBot carrier revision and the board connection workflow.
+- Remaining wiring, signal levels and polarity, sensor models, and pin assignments for line inputs, buttons and indicators.
 - Hall baseline, north/south sign, deadband, working distance and independent package-presence method.
 - Grabber type, safe actuator limits, completion/limit feedback and a safe stop policy while holding cargo.
 - Amber-light policy: the task's powered indication and start-area-off wording conflict. Obtain a demonstrator clarification before implementing the physical policy.
-- Symbolic route topology and level-specific depot selection; B confirms sensor-based arrival/alignment and full parking in the start box.
+- Symbolic route topology and level-specific depot selection. Verify sensor-based arrival, alignment and full parking in the start box.
 - Line/background readings, branch observability, turn/reacquisition feedback, Hall/presence classification, grabber operation and stop response. Geometry measurements may help mechanics but are not a software startup prerequisite.
 
 ## References

@@ -2,7 +2,8 @@
 
 import unittest
 
-from drivers.motion_ports import AnalogMotionInputs, DifferentialDrive
+from drivers.motion_ports import AnalogMotionInputs, DifferentialDrive, DigitalMotionInputs
+from motion import FourSensorCalibration
 
 
 class FakeADC:
@@ -89,6 +90,39 @@ class AnalogMotionInputsTests(unittest.TestCase):
         with self.assertRaises(OSError) as raised:
             port.sample()
         self.assertIs(raised.exception, feedback_error)
+
+
+class DigitalMotionInputsTests(unittest.TestCase):
+    class Pin:
+        def __init__(self, level):
+            self.level = level
+
+        def value(self):
+            return self.level
+
+    def test_digital_levels_preserve_front_rear_left_right_and_fresh_feedback(self):
+        pins = tuple(self.Pin(level) for level in (1, 1, 0, 1))
+        feedback = FakeFeedback({"stationary": False})
+        port = DigitalMotionInputs(pins, feedback)
+        calibration = FourSensorCalibration((0,) * 4, (1,) * 4, (0.5,) * 4)
+        first = port.sample()
+        self.assertEqual(calibration.read(first["line"]), ((1, 1, 0, 1), 1))
+        pins[2].level, pins[3].level = 1, 0
+        feedback.frame["stationary"] = True
+        next_frame = port.sample()
+        self.assertEqual(calibration.read(next_frame["line"]), ((1, 1, 1, 0), -1))
+        self.assertIs(next_frame["stationary"], True)
+        self.assertIs(first["stationary"], False)
+        self.assertNotIn("line", feedback.frame)
+
+    def test_invalid_digital_levels_are_rejected_before_reading_feedback(self):
+        feedback = FakeFeedback({})
+        with self.assertRaisesRegex(ValueError, "four digital"):
+            DigitalMotionInputs((self.Pin(1),) * 3, feedback)
+        for level in (2, -1, True, None):
+            with self.subTest(level=level), self.assertRaisesRegex(ValueError, "0 or 1"):
+                DigitalMotionInputs((self.Pin(level),) * 4, feedback).sample()
+        self.assertEqual(feedback.reads, 0)
 
 
 class DifferentialDriveTests(unittest.TestCase):

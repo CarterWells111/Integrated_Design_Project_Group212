@@ -1,6 +1,15 @@
 """Opt-in motion ports around caller-created, non-blocking IO providers."""
 
 
+def _with_line_readings(feedback, line):
+    sample = feedback.sample()
+    if not isinstance(sample, dict) or "line" in sample:
+        raise ValueError("motion feedback must be a dict without a line field")
+    frame = dict(sample)
+    frame["line"] = tuple(line)
+    return frame
+
+
 class AnalogMotionInputs:
     """Combine ordered ADC samples with fresh caller-supplied motion feedback.
 
@@ -22,12 +31,49 @@ class AnalogMotionInputs:
             if type(value) is not int or not 0 <= value <= 65535:
                 raise ValueError("line ADC must return integer counts in 0..65535")
             line.append(value)
-        feedback = self._feedback.sample()
-        if not isinstance(feedback, dict) or "line" in feedback:
-            raise ValueError("motion feedback must be a dict without a line field")
-        frame = dict(feedback)
-        frame["line"] = tuple(line)
-        return frame
+        return _with_line_readings(self._feedback, line)
+
+
+class DigitalMotionInputs:
+    """Read four caller-created digital pins in front, rear, left and right order."""
+
+    def __init__(self, pins, feedback):
+        self._pins = tuple(pins)
+        if len(self._pins) != 4:
+            raise ValueError("provide four digital line inputs in front, rear, left and right order")
+        self._feedback = feedback
+
+    def sample(self):
+        line = []
+        for pin in self._pins:
+            value = pin.value()
+            if type(value) is not int or value not in (0, 1):
+                raise ValueError("digital line input must return 0 or 1")
+            line.append(value)
+        return _with_line_readings(self._feedback, line)
+
+
+class DirectionPwmMotor:
+    """Convert signed commands to PicoBot direction and PWM outputs."""
+
+    def __init__(self, direction, pwm):
+        self._direction = direction
+        self._pwm = pwm
+        self._reverse = None
+        self._pwm.duty_u16(0)
+
+    def write(self, command):
+        if type(command) not in (int, float) or not -1 <= command <= 1:
+            raise ValueError("motor command must be a finite number in -1..1")
+        if not command:
+            self._pwm.duty_u16(0)
+            return
+        reverse = int(command < 0)
+        if reverse != self._reverse:
+            self._pwm.duty_u16(0)
+            self._direction.value(reverse)
+            self._reverse = reverse
+        self._pwm.duty_u16(int(abs(command) * 65535))
 
 
 class DifferentialDrive:
