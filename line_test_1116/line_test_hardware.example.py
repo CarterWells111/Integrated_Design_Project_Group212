@@ -30,11 +30,11 @@ SEARCH_SETTINGS = None
 NAVIGATION_SETTINGS = {}
 
 
-def build_drive(Pin, PWM):
-    """Create the bench-mapped drive with both PWM outputs at zero."""
+def build_drive(Pin, PWM, *, motor_config=DRIVE_MOTORS):
+    """Create a drive with both PWM outputs at zero."""
     motors = []
     signs = []
-    for direction_gpio, pwm_gpio, forward_sign in DRIVE_MOTORS:
+    for direction_gpio, pwm_gpio, forward_sign in motor_config:
         direction = Pin(direction_gpio, Pin.OUT, value=0)
         pwm = PWM(Pin(pwm_gpio), freq=DRIVE_PWM_HZ, duty_u16=0)
         motors.append(DirectionPwmMotor(direction, pwm))
