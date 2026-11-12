@@ -20,7 +20,7 @@ JUNCTION_PATTERNS = {
     (0, 1, 1, 1): ("LEFT", "RIGHT"),
 }
 STEP_MS = 20
-HELP = ("start = parked at start, facing right | Enter = stationary | m = moving\n"
+HELP = ("start = parked at start, facing right | s = stationary | m = moving\n"
         "left/right/uturn = confirmed turn exit | rack/loading = aligned at station\n"
         "approach = aligned approaching home | home = fully parked | q = stop\n"
         "Repeat a confirmed exit or station label while holding the pose. Prefix with m if moving.")
@@ -51,13 +51,14 @@ def _action(left, right):
 
 
 class _Console:
-    def __init__(self, read_line, output):
+    def __init__(self, read_line, output, pulse=None):
         self.read_line = read_line
         self.output = output
         self.state = "WAIT_FOR_START"
         self.line = None
         self.wheels = (0, 0)
         self.feedback = {}
+        self.pulse = pulse
 
     def report(self):
         if self.line is not None:
@@ -70,12 +71,18 @@ class _Console:
     def read(self):
         self.report()
         while True:
-            words = self.read_line("> ").strip().lower().split()
+            command = self.read_line("> ").strip().lower()
+            if command == "p" and self.pulse is not None:
+                left, right = self.pulse(*self.wheels)
+                self.stop()
+                self.output("Pulse applied | Left=%+.3f Right=%+.3f | STOP" % (left, right))
+                continue
+            words = command.split()
             moving = bool(words and words[0] == "m")
             if moving:
                 words = words[1:]
             label = words[0] if words else ""
-            if len(words) <= 1 and label in ("", "start", "left", "right", "uturn",
+            if len(words) <= 1 and label in ("", "s", "start", "left", "right", "uturn",
                                              "rack", "loading", "approach", "home", "q"):
                 break
             self.output(HELP)
@@ -99,7 +106,7 @@ class _Console:
     def set_state(self, state, polarity):
         self.state = state
         if state in ("PICK", "DROP"):
-            self.output(state + " confirmed. Hold the car and press Enter to continue.")
+            self.output(state + " confirmed. Hold the car and enter s to continue.")
 
     def update(self):
         pass
@@ -112,9 +119,9 @@ class _ConsoleInputs(DigitalMotionInputs):
         return frame
 
 
-def run_with_pins(pins, *, read_line=input, output=print):
-    """Run the line-test controller with a text-only drive and operator feedback."""
-    console = _Console(read_line, output)
+def run_with_pins(pins, *, read_line=input, output=print, pulse=None):
+    """Run the line-test controller with operator feedback."""
+    console = _Console(read_line, output, pulse)
     clock = _StepClock()
     profile = SpeedProfile(0.35, 0.30, 0.50)
     profiles = {(loaded, ramp): profile for loaded in (False, True) for ramp in (False, True)}
@@ -136,16 +143,33 @@ def run_with_pins(pins, *, read_line=input, output=print):
     mission = LineTestMission(navigation, console, clock, start_ready,
                               pickup_pause_ms=STEP_MS, unload_pause_ms=STEP_MS)
     output(HELP)
+    if pulse is not None:
+        output("p = apply the displayed wheel command for up to 150 ms, then stop")
     run_mission(mission, console, clock, poll_ms=STEP_MS)
     console.report()
     output("Result: %s | Left=+0.000 Right=+0.000 | %s" % (mission.state, mission.error or "STOP"))
     return mission
 
 
-def run(sensor_gpios):
+def _pulse_drive(drive, sleep_ms, left, right):
+    """Apply one bounded pulse, preserving the differential wheel ratio."""
+    peak = max(abs(left), abs(right))
+    if peak > 0.20:
+        scale = 0.20 / peak
+        left, right = left * scale, right * scale
+    try:
+        if peak:
+            drive.write(left, right)
+            sleep_ms(150)
+    finally:
+        drive.stop()
+    return left, right
+
+
+def run(sensor_gpios, *, pulse=None):
     """Start from the Pico REPL with four GPIO numbers in front, rear, left, right order."""
     gpios = tuple(sensor_gpios)
     if len(gpios) != 4 or any(type(gpio) is not int or gpio < 0 for gpio in gpios) or len(set(gpios)) != 4:
         raise ValueError("provide four distinct verified GPIO numbers")
     from machine import Pin
-    return run_with_pins(tuple(Pin(gpio, Pin.IN) for gpio in gpios))
+    return run_with_pins(tuple(Pin(gpio, Pin.IN) for gpio in gpios), pulse=pulse)

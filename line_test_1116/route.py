@@ -29,20 +29,16 @@ ROUTES = {
         ("OPTIONAL_JUNCTION", ("STRAIGHT", ("LEFT", "STRAIGHT"))),  # Start-box T.
         ("CHECKED_JUNCTION", ("LEFT", ("LEFT",))),  # Southeast elbow, then north.
         # Loading 3, Loading 4, B1L, B2L, B3L.
-        *count_side_branches("LEFT", 5),
-        ("MARKER", RACK_MARKER),
-    ),
+    ) + count_side_branches("LEFT", 5) + (("MARKER", RACK_MARKER),),
     (RACK, LOADING): (
         ("MANEUVER", "UTURN"),  # Leave the rack spur facing east.
         ("CHECKED_JUNCTION", ("RIGHT", ("LEFT", "RIGHT"))),  # Join southbound.
         # B2L, B1L, Loading 4.
-        *count_side_branches("RIGHT", 3),
-        ("MARKER", LOADING_MARKER),
-    ),
+    ) + count_side_branches("RIGHT", 3) + (("MARKER", LOADING_MARKER),),
     (LOADING, FINISH): (
         ("MANEUVER", "UTURN"),  # Leave the loading spur facing east.
         ("CHECKED_JUNCTION", ("RIGHT", ("LEFT", "RIGHT"))),  # Join southbound.
-        *count_side_branches("RIGHT", 1, turn_at_last=False),  # Loading 3.
+    ) + count_side_branches("RIGHT", 1, turn_at_last=False) + (  # Loading 3.
         ("CHECKED_JUNCTION", ("RIGHT", ("RIGHT",))),  # Southeast elbow, then west.
         ("MARKER", HOME_MARKER),
     ),

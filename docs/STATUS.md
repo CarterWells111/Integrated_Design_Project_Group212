@@ -1,6 +1,6 @@
 # Software progress
 
-Updated 11 November 2026.
+Updated 12 November 2026.
 
 The full delivery mission and the separate 16 November line-test program run in desktop simulation. The line-test configuration now incorporates the controller and drive evidence from PR #6. Four-channel wiring, calibration and physical acceptance are pending.
 
@@ -25,6 +25,10 @@ The full delivery mission and the separate 16 November line-test program run in 
 - Start/stop button: the fitted part is a bare two-terminal panel-mount push button with no indicator LED or module board. This differs from the push-button module in PicoBot - Getting Started (page 8: 22 x 30 mm board, on-board indicator LED, 3.3-5 V supply, digital output). `hardware_tests/test_button.py` wires one terminal to GP20 and the other to GND, using the internal pull-up, so the pin reads 1 when released and 0 when pressed. The pull-up is used because RP2350 erratum E9 affects only the internal pull-down. Bench result on 11 November with unsoldered jumper connections: `test_button_raw()` read 1 released and 0 pressed. `test_button_count()` counted 9 of 14 presses with 43 raw falling edges, and single presses showed up to 10 edges. The 30 ms trailing-edge debounce therefore misses presses on this wiring. The terminals will be soldered and the count retested before a debounce method is chosen.
 
 ## Verification
+
+- The current desktop suite passes 213 tests. Both powered bundles pass the route replay, and all four generated Pico scripts compile with MicroPython 1.29. The desktop delivery simulation completes two deliveries and returns home.
+
+- The powered Pico scripts cover the full route and a separate unloading and return replay. Both use two front sensors and two side sensors. They confirm the second right-side line, align to the unloading lane, switch to side-sensor steering on the wide white area and stop at the ordered finish markers. The current unloading U-turn duty is 36.45 percent per wheel in opposite directions. Final route, stopping position and wheel response still need a full vehicle run.
 
 - The separate hand-push check reads four digital GPIOs and prints the signed wheel commands from the line-test controller. The local suite passed 209 desktop tests, including a hand-push replay of steering, reversing, pivoting and stopping. The standalone manual_push.py bundle passed the same controller replay. Live sensor readings remain to be checked on the chassis.
 - The current code passed 208 desktop tests, including digital input ordering and bench-mapped PWM/DIR commands with fake hardware. All 12 line-test scenarios reached their expected states with both wheel commands at zero. Normal, noisy branch, corner probe and overshoot replays completed the route. Both competition simulations completed two deliveries and returned.

@@ -19,6 +19,32 @@ desktop tests in `tests/`, which use synthetic readings and must not be uploaded
   mission code.
 - Do not upload the whole repository to the board.
 
+## Powered line test and unloading replay
+
+The powered scripts read front-left, front-right, side-left and side-right on
+GP20, GP19, GP21 and GP18. The current vehicle uses a left motor forward sign
+of +1 for these two scripts. Verify the motor response on the chassis before a
+track run.
+
+| Command | Generated script | Start position |
+| --- | --- | --- |
+| `python -m tools.build_line_test_upload --slow` | `local/line_test_slow_single/slow_line_drive.py` | Start line with only the two front sensors high |
+| `python -m tools.build_line_test_upload --unload` | `local/line_test_unload_single/unload_return_test.py` | Return straight before the first right-side line, with both front sensors high and the right sensor low |
+
+Run the generated script on the Pico and enter `start`. Press Ctrl+C to stop.
+Both scripts count the second right-side line before turning toward unloading.
+The full route follows the line for one second after the count. The unloading
+replay follows for 0.7 seconds. Both pause for 150 ms and turn in place. After
+unloading, the two front sensors guide the exit from the U-turn and the return
+to the start. At the finish, the controller first observes both side sensors
+high, then stops after confirming both front sensors and the right side sensor
+high with the left side sensor low.
+
+For a motor pulse check, use `python -m tools.build_line_test_upload --motor`
+to generate `local/line_test_motor_single/motor_line_test.py`. With the wheels
+raised, use `p` to apply the latest displayed wheel command for 150 ms at up to
+20 percent PWM. Use `s` to sample again while stationary.
+
 ## Four-sensor hand-push check
 
 Run `python -m tools.build_line_test_upload --manual` to generate `local/line_test_manual_single/manual_push.py`. Copy that file to the Pico file system root and run it in Thonny to enter the four GPIOs at the prompts. The REPL also supports starting it directly with the GPIO tuple below.
