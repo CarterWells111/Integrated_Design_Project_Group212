@@ -26,6 +26,9 @@ The full delivery mission and the separate 16 November line-test program run in 
 
 ## Verification
 
+- The standalone unloading sequence was confirmed on the vehicle before the latest exit changes. Both powered route modes approach the second right-side branch for 0.5 seconds, pause, and pivot. At the unloading right turn they hold on a valid front pair after the 1.8-second minimum and drive forward once both readings are stable. Replays verify matching wheel commands and correct side-sensor steering from the second-branch marker to the finish.
+- The fifth-branch pickup turn pivots on the stationary left wheel for at least two seconds. The pickup U-turn pivots at 38 percent per wheel, requires a complete left-sensor sweep before checking the front pair, and holds on the pair for five readings after the two-second minimum. The minimum is an estimate, since the controller has no angle feedback. If the pickup turn cannot confirm its sweep and alignment within five seconds, it stops. Replays cover premature front readings, sensor chatter, and a missing or stuck left-sensor reading. The latest pickup behavior still needs a vehicle run.
+
 - The current desktop suite passes 213 tests. Both powered bundles pass the route replay, and all four generated Pico scripts compile with MicroPython 1.29. The desktop delivery simulation completes two deliveries and returns home.
 
 - The powered Pico scripts cover the full route and a separate unloading and return replay. Both use two front sensors and two side sensors. They confirm the second right-side line, align to the unloading lane, switch to side-sensor steering on the wide white area and stop at the ordered finish markers. The current unloading U-turn duty is 36.45 percent per wheel in opposite directions. Final route, stopping position and wheel response still need a full vehicle run.

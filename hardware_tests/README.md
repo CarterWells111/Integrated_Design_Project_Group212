@@ -32,9 +32,8 @@ track run.
 | `python -m tools.build_line_test_upload --unload` | `local/line_test_unload_single/unload_return_test.py` | Return straight before the first right-side line, with both front sensors high and the right sensor low |
 
 Run the generated script on the Pico and enter `start`. Press Ctrl+C to stop.
-Both scripts count the second right-side line before turning toward unloading.
-The full route follows the line for one second after the count. The unloading
-replay follows for 0.7 seconds. Both pause for 150 ms and turn in place. After
+Both scripts follow the line for 0.5 seconds after confirming the second
+right-side line, then pause for 150 ms and turn in place. After
 unloading, the two front sensors guide the exit from the U-turn and the return
 to the start. At the finish, the controller first observes both side sensors
 high, then stops after confirming both front sensors and the right side sensor
