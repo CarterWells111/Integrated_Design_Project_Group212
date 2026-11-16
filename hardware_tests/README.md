@@ -19,6 +19,48 @@ desktop tests in `tests/`, which use synthetic readings and must not be uploaded
   mission code.
 - Do not upload the whole repository to the board.
 
+## Servo check (Grab Test, 23 November)
+
+`test_servo_feedback.py` drives the DSS-M15S servo (PicoBot - Getting Started
+p.19-21) from an interactive prompt. No libs are needed.
+
+Wiring: the 3-pin plug goes to the Servo 1 connector (GP15; GP13 for Servo 2).
+Match the connector marking `1: Control, 2: +V, 3: -V`, with orange on pin 1, red
+on pin 2 and brown on pin 3. A reversed plug does not move the servo. The 6V5 servo
+rail needs the 12 V external supply switched on.
+
+The supplied servo has only the 3-pin plug. The fourth analogue feedback wire listed
+on p.19 is missing, so the script defaults to `FEEDBACK_GPIO = None`. The feedback
+commands `r`, `w`, `cal`, `g` and `h` then report that no feedback wire is
+configured.
+
+```python
+import test_servo_feedback as t
+t.run()          # or t.run(signal_gpio=13)
+```
+
+1. With only the horn fitted, enter `a 135` first. Without feedback, the first move
+   goes straight to the commanded angle, so start at the centre.
+2. Step through `a 45`, `a 225`, `a 0` and `a 270`, and compare each horn position
+   with the command. A cross horn has arms 90 degrees apart, so 45 and 225 should
+   each land one arm away from the 135 position. If an end stop is reached early,
+   set a narrower range with `lim <lo> <hi>`.
+3. With the servo on the mechanism, approach a block with `a` in 2-3 degree steps.
+   Stop at first contact, note the angle and back off 2 degrees. Never command an
+   angle past the block. Without feedback the script cannot detect the stall, and the
+   servo keeps drawing stall current (1.4 A at 6 V, p.20).
+4. Enter `off` or `q` to release the servo. Ctrl+C also releases it.
+
+Record the angles, safe range and grip angle under Hardware evidence in
+`docs/STATUS.md`. Mission grip and holding evidence (see `docs/CARGO.md`) needs a
+separate signal, such as a microswitch or a distance sensor.
+
+For a 4-wire servo, first check with a meter that the feedback wire stays within
+0-3.3 V. Then connect it through a 1 kOhm series resistor to header pin 31 (GP26,
+ADC0) and run `t.run(feedback_gpio=26)`. `r` and `w` read the voltage, `cal` fits
+voltage against angle and prints a `CAL_FIT` line to keep in the script, and `g`
+stops at contact and holds a 4 degree squeeze.
+
 ## Powered line test and unloading replay
 
 The powered scripts read front-left, front-right, side-left and side-right on
