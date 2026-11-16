@@ -3,7 +3,7 @@ from utime import sleep_ms, ticks_ms, ticks_diff
 
 # Push button test for the bare 2-terminal panel-mount push button (no LED, no module board).
 # Wiring (PicoBot header numbers, see PicoBot - Getting Started p.4):
-#   button lug 1 -> header pin 26 (= GP20)
+#   button lug 1 -> header pin 29 (= GP22)
 #   button lug 2 -> GND (header pin 28)
 # The lugs are interchangeable. Check first with a multimeter (continuity mode) that the
 # button is normally open: no beep when released, beep while pressed.
@@ -11,7 +11,7 @@ from utime import sleep_ms, ticks_ms, ticks_diff
 # The internal pull-up holds the pin at 3V3, so released -> 1, pressed -> 0 (active-low).
 # Pull-up, not pull-down: RP2350 erratum E9 only affects the internal pull-down.
 # Current when pressed is about 3.3 V / ~50 kOhm (internal pull-up), i.e. tens of uA.
-BUTTON_PIN = 20  # GP20
+BUTTON_PIN = 22  # GP22 (GP20 is now the front-left line sensor, see slow_line_drive.py)
 
 DEBOUNCE_MS = 30  # a new level must stay stable this long before it counts
 
