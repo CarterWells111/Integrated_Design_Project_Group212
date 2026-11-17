@@ -71,15 +71,16 @@ track run.
 | Command | Generated script | Start position |
 | --- | --- | --- |
 | `python -m tools.build_line_test_upload --slow` | `local/line_test_slow_single/slow_line_drive.py` | Start line with only the two front sensors high |
-| `python -m tools.build_line_test_upload --unload` | `local/line_test_unload_single/unload_return_test.py` | Return straight before the first right-side line, with both front sensors high and the right sensor low |
+| `python -m tools.build_line_test_upload --unload` | `local/line_test_unload_single/unload_return_test.py` | Main line just past the loading bay, facing the dropoff bays, with both front sensors high |
 
-Run the generated script on the Pico and enter `start`. Press Ctrl+C to stop.
-Both scripts follow the line for 0.5 seconds after confirming the second
-right-side line, then pause for 150 ms and turn in place. After
-unloading, the two front sensors guide the exit from the U-turn and the return
-to the start. At the finish, the controller first observes both side sensors
-high, then stops after confirming both front sensors and the right side sensor
-high with the left side sensor low.
+Copy the generated script to the Pico as `main.py`. It waits for the GP22 push button
+(other lug to GND): press and release to start, press while driving to stop. Every turn
+is a pivot in place. Bays are left by reversing straight onto the main line and
+pivoting left, and the robot drives forward `DROPOFF_FORWARD_MS` into the dropoff bay.
+Set `LOADING_BAY` and `DROPOFF_BAY` in `slow_line_drive.py` before building. At the
+finish, the controller first observes both side sensors high, then stops after
+confirming both front sensors and the right side sensor high with the left side
+sensor low.
 
 For a motor pulse check, use `python -m tools.build_line_test_upload --motor`
 to generate `local/line_test_motor_single/motor_line_test.py`. With the wheels
