@@ -1,11 +1,12 @@
 from machine import Pin, I2C
-from libs.VL53L0X.VL53L0X import VL53L0X
+from VL53L0X import VL53L0X
 from utime import sleep
 
 def test_vl53l0x():
     # config I2C Bus
-    i2c_bus = I2C(id=0, sda=Pin(8), scl=Pin(9)) # I2C0 on GP8 & GP9
-    # print(i2c_bus.scan())  # Get the address (nb 41=0x29, 82=0x52)
+    i2c_bus = I2C(0, sda=Pin(8), scl=Pin(9))
+    #i2c_bus = SoftI2C(sda=Pin(10), scl=Pin(11), freq=100000, timeout=50000) # I2C0 on GP8 & GP9
+    print(i2c_bus.scan())  # Get the address (nb 41=0x29, 82=0x52)
     
     # Setup vl53l0 object
     vl53l0 = VL53L0X(i2c_bus)

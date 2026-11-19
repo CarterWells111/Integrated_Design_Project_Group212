@@ -2,8 +2,8 @@ from machine import Pin
 from utime import sleep
 
 def test_led():
-    led_pin = 28  # Pin 28 = GP28 (labelled 34 on the jumper)
-    led = Pin(led_pin, Pin.OUT)
+    led_pin = 17 # GP17, physical pin 22
+    led = Pin(led_pin, Pin.OUT)  
 
     while True:
         # Flash the LED
