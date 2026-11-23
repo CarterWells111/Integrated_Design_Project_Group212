@@ -58,6 +58,16 @@ servo PWM command remains active through transport and stopping so stopping the
 wheels does not automatically release a package. Verify the chosen angles and
 holding behaviour on the assembled mechanism before a loaded route test.
 
+## Tilt servo (23 November)
+
+The tilt servo is on J36 = Servo 2 (GP13); open/close stays on J35 = Servo 1 (GP15).
+This was found by moving GP13 between 0 and 15 degrees. 0 degrees is tilted up and
+15 degrees is down; 0..15 is the allowed range (`TILT_CARRY_DEG = 0`,
+`TILT_DOWN_DEG = 15`). Start commands open and tilt down. Within the 3,000 ms pickup
+stop the gripper closes, then tilts up to carry after `TILT_STEP_MS` (1,500 ms).
+Within the dropoff stop it tilts down, then opens after 1,500 ms. Wheel timing is
+unchanged. The loading bay approach has no right-hand offset yet.
+
 ## Desktop checks
 
 ```text

@@ -65,6 +65,12 @@ class FakeGripper:
     def open(self):
         self.command("OPEN")
 
+    def tilt_down(self):
+        self.command("DOWN")
+
+    def tilt_carry(self):
+        self.command("UP")
+
 
 class GripperRouteTests(unittest.TestCase):
     @classmethod
@@ -72,6 +78,38 @@ class GripperRouteTests(unittest.TestCase):
         cls.original = baseline_route()
         cls.pickup = cls.original.messages.ticks["Loading bay line ended: backing up"]
         cls.dropoff = cls.original.messages.ticks["Dropoff forward done: reversing to the main line"]
+
+    def setUp(self):
+        # The recorded replays have no frames for the extra drive to the box; each test
+        # runs without it except the test that checks it.
+        route_globals = integrated.run_slow_line.__globals__
+        saved = dict((k, route_globals[k]) for k in ("PICKUP_END_FORWARD_MS", "LOADING_REVERSE_MS"))
+        # The recorded route backs up 800 ms before its 180-degree turn.
+        route_globals.update(PICKUP_END_FORWARD_MS=0, LOADING_REVERSE_MS=800)
+        for key, value in (("DROPOFF_FORWARD_MS", 1000), ("DROPOFF_RELEASE_MS", 1500),
+                           ("DROPOFF_EXIT_PAUSE_MS", 150)):
+            saved[key] = route_globals[key]
+            route_globals[key] = value  # The recorded route's dropoff timing.
+        saved["MAIN_FOLLOW_DUTY"] = route_globals["MAIN_FOLLOW_DUTY"]
+        route_globals["MAIN_FOLLOW_DUTY"] = route_globals["FOLLOW_DUTY"]  # Recorded at 0.60.
+        saved["TURN_180_LINE"] = route_globals["TURN_180_LINE"]
+        route_globals["TURN_180_LINE"] = 2  # The recorded turn passes two lines.
+        self.addCleanup(route_globals.update, saved)
+
+    def test_pickup_drives_forward_before_closing(self):
+        route_globals = integrated.run_slow_line.__globals__
+        route_globals["PICKUP_END_FORWARD_MS"] = 300
+        replay, mapping, gripper, pins = self.prepare()
+        # Repeat the line-end reading so the replay covers the extra 300 ms.
+        end = mapping[self.pickup]
+        replay.frames[end + 1:end + 1] = [replay.frames[end]] * 30
+        try:
+            integrated.run_slow_line(pins, replay, replay, replay.messages.append, gripper=gripper)
+        except AssertionError:
+            pass  # The rest of the replay is offset by the extra frames.
+        self.assertEqual(gripper.events[0], ("CLOSE", end + 30))
+        for tick in range(end + 1, end + 30):
+            self.assertEqual(replay.commands[tick], (.60, .60))
 
     def prepare(self, failing=None):
         replay = baseline_tests["Replay"]()
@@ -95,22 +133,108 @@ class GripperRouteTests(unittest.TestCase):
         return replay, mapping, gripper, pins
 
     def test_complete_route_matches_original_outside_two_three_second_stops(self):
+        # Compare with the original route, so disable the bay-only pivot and steering changes.
+        # The module was loaded with runpy, so patch the globals the route code reads.
+        route_globals = integrated.run_slow_line.__globals__
+        saved = dict((k, route_globals[k]) for k in ("BAY_PIVOT_EXTRA_MS", "BAY_ONE_SIDE_STEER",
+                                                      "PICKUP_END_FORWARD_MS"))
+        route_globals.update(BAY_PIVOT_EXTRA_MS=0, BAY_ONE_SIDE_STEER=route_globals["ONE_SIDE_STEER"],
+                             PICKUP_END_FORWARD_MS=0)
+        self.addCleanup(route_globals.update, saved)
         replay, mapping, gripper, pins = self.prepare()
         self.assertEqual(integrated.run_slow_line(
             pins, replay, replay, replay.messages.append, gripper=gripper),
             "Start area marker detected; stopped")
-        self.assertEqual(gripper.events, [
-            ("CLOSE", mapping[self.pickup]), ("OPEN", mapping[self.dropoff])])
+        step = integrated.TILT_STEP_MS // integrated.POLL_MS
+        # Pickup: close, tilt up once turned around. Dropoff: tilt down, then open.
+        turned = replay.messages.index("Loading bay turn done: driving back to the main line")
+        self.assertEqual([e[0] for e in gripper.events], ["CLOSE", "UP", "DOWN", "OPEN"])
+        self.assertEqual(gripper.events[0], ("CLOSE", mapping[self.pickup]))
+        self.assertGreater(gripper.events[1][1], mapping[self.pickup] + 300)
+        self.assertEqual(replay.messages[turned + 1], "Gripper: tilt up to carry commanded")
+        self.assertEqual(gripper.events[2:], [
+            ("DOWN", mapping[self.dropoff]), ("OPEN", mapping[self.dropoff] + step)])
         self.assertEqual(replay.index, self.original.index + 600)
         for tick, command in self.original.commands.items():
             self.assertEqual(replay.commands[mapping[tick]], command, "original tick %d" % tick)
-        for _, start in gripper.events:
+        for start in (mapping[self.pickup], mapping[self.dropoff]):
             for tick in range(start, start + 300):
                 self.assertEqual(replay.commands[tick], (0, 0))
             self.assertEqual(replay.commands[start + 300], (0, 0))
             self.assertEqual(replay.commands[start + 314], (0, 0))
             self.assertEqual(replay.commands[start + 315], (-.50, -.50))
         self.assertFalse(any("grip verified" in message.lower() for message in replay.messages))
+
+    def test_bay_pivot_turns_extra_and_bay_steering_is_firmer(self):
+        replay, mapping, gripper, pins = self.prepare()
+        replay.messages = TimedMessages(replay)
+        integrated.run_slow_line(pins, replay, replay, replay.messages.append, gripper=gripper)
+        extra = integrated.BAY_PIVOT_EXTRA_MS // integrated.POLL_MS
+        done = replay.messages.ticks["Loading bay pivot done: driving to the line end"]
+        for tick in range(done - extra, done):
+            self.assertEqual(replay.commands[tick], (-.50, .50))
+        self.assertGreater(integrated.BAY_ONE_SIDE_STEER, integrated.ONE_SIDE_STEER)
+
+    def test_180_turn_stops_on_late_second_line_or_third_line(self):
+        route_globals = integrated.run_slow_line.__globals__
+        Pivot = route_globals["_Pivot"]
+
+        class Clock:
+            def diff_ms(self, a, b):
+                return a - b
+
+        def run(contacts):
+            """contacts: (start_ms, end_ms) front-line touches; return ms when DONE."""
+            pivot = Pivot("LEFT", 0, axle_ms=0, line_number=3, merge_ms=400, timeout_ms=8000,
+                          late_ms=route_globals["TURN_180_LATE_MS"])
+            drive = types.SimpleNamespace(write=lambda l, r: None, stop=lambda: None)
+            for t in range(0, 8000, 10):
+                on = any(a <= t < b for a, b in contacts)
+                pattern = (1, 1, 0, 0) if on or t < 100 else (0, 0, 0, 0)
+                if pivot.step(drive, Clock(), t, pattern, lambda m: None) == "DONE":
+                    return t
+            return None
+
+        # Main line, neighbouring line, own line: stops on the third.
+        self.assertEqual(run([(1300, 1500), (2500, 2700), (3700, 3900)]), 3700)
+        # No main-line touch: own line is the second, late, so stop there (no 360 overshoot).
+        self.assertEqual(run([(1300, 1500), (3900, 4100)]), 3900)
+        # An early second line (2.5 s) is not the own line, even if still touched at 3 s.
+        self.assertEqual(run([(1300, 1500), (2500, 3300), (3900, 4100)]), 3900)
+
+    def test_servo_gripper_drives_tilt_on_gp13(self):
+        duties = {}
+
+        class Pin:
+            def __init__(self, gpio):
+                self.gpio = gpio
+
+        class PWM:
+            def __init__(self, pin):
+                self.gpio = pin.gpio
+
+            def freq(self, hz):
+                pass
+
+            def duty_u16(self, duty):
+                duties[self.gpio] = duty
+
+        servo = integrated.ServoGripper(Pin, PWM, integrated.GRIPPER_OPEN_DEG,
+                                        integrated.GRIPPER_CLOSED_DEG,
+                                        tilt_gpio=integrated.TILT_GPIO)
+        self.assertEqual((integrated.TILT_GPIO, integrated.TILT_DOWN_DEG,
+                          integrated.TILT_CARRY_DEG), (13, 15, 0))
+        servo.tilt_down()
+        self.assertEqual(servo.last_tilt, 15)
+        down = duties[13]
+        servo.tilt_carry()
+        self.assertEqual(servo.last_tilt, 0)
+        self.assertLess(duties[13], down)
+        self.assertEqual(duties[13], int(500 * 65535 / 20000))
+        servo.close()
+        self.assertEqual(servo.last_command, integrated.GRIPPER_CLOSED_DEG)
+        with self.assertRaises(ValueError):
+            integrated.ServoGripper(Pin, PWM, 180, 195, tilt_gpio=15)
 
     def test_stop_during_either_wait_keeps_both_wheels_zero(self):
         class OperatorStop(Exception):
@@ -133,8 +257,9 @@ class GripperRouteTests(unittest.TestCase):
                     integrated.run_slow_line(
                         pins, replay, replay, replay.messages.append, gripper=gripper)
                 self.assertEqual(replay.index, stop_at)
-                self.assertEqual(gripper.events[-1][0], stage)
-                self.assertEqual(len(gripper.events), 1 if stage == "CLOSE" else 2)
+                # Stopped before the second step of the wait.
+                self.assertEqual(gripper.events[-1][0], "CLOSE" if stage == "CLOSE" else "DOWN")
+                self.assertEqual(len(gripper.events), 1 if stage == "CLOSE" else 3)
                 self.assertTrue(all(replay.commands[tick] == (0, 0)
                                     for tick in range(first_tick, stop_at + 1)))
 
@@ -147,7 +272,9 @@ class GripperRouteTests(unittest.TestCase):
                         pins, replay, replay, replay.messages.append, gripper=gripper)
                 self.assertEqual(gripper.events[-1][0], command)
                 self.assertEqual(replay.commands[replay.index], (0, 0))
-                self.assertEqual(replay.index, mapping[self.pickup if command == "CLOSE" else self.dropoff])
+                step = integrated.TILT_STEP_MS // integrated.POLL_MS
+                self.assertEqual(replay.index, mapping[self.pickup] if command == "CLOSE"
+                                 else mapping[self.dropoff] + step)
 
     def test_startup_opens_on_every_run_and_keeps_wheels_stopped_for_three_seconds(self):
         class Clock:
@@ -225,8 +352,8 @@ class GripperRouteTests(unittest.TestCase):
                 return current - before
 
         class Servo:
-            def __init__(self, *args):
-                pass
+            def __init__(self, *args, **kwargs):
+                self.tilt_gpio = kwargs.get("tilt_gpio")
 
             def open(self):
                 events.append(("open", now[0]))
@@ -256,7 +383,7 @@ class GripperRouteTests(unittest.TestCase):
 
     def test_unmeasured_angles_prevent_board_start(self):
         output = io.StringIO()
-        self.assertEqual((integrated.GRIPPER_OPEN_DEG, integrated.GRIPPER_CLOSED_DEG), (260, 270))
+        self.assertEqual((integrated.GRIPPER_OPEN_DEG, integrated.GRIPPER_CLOSED_DEG), (170, 195))
         settings = integrated.board_main.__globals__
         original = settings["GRIPPER_OPEN_DEG"], settings["GRIPPER_CLOSED_DEG"]
         try:
@@ -296,11 +423,11 @@ class GripperRouteTests(unittest.TestCase):
         self.assertEqual(created, [15])
         self.assertEqual(servo.pwm.values, [0])
         servo.close()
-        self.assertEqual(servo.pwm.values[-1], int(2500 * 65535 / 20000))
-        self.assertEqual(servo.last_command, 270)
+        self.assertEqual(servo.pwm.values[-1], int((500 + 195 * 2000 / 270) * 65535 / 20000))
+        self.assertEqual(servo.last_command, integrated.GRIPPER_CLOSED_DEG)
         servo.open()
-        self.assertEqual(servo.pwm.values[-1], int((500 + 260 * 2000 / 270) * 65535 / 20000))
-        self.assertEqual(servo.last_command, 260)
+        self.assertEqual(servo.pwm.values[-1], int((500 + 170 * 2000 / 270) * 65535 / 20000))
+        self.assertEqual(servo.last_command, 170)
         self.assertEqual(servo.pwm.frequency, 50)
 
     def test_wait_uses_clock_difference_and_resets_motion_start(self):

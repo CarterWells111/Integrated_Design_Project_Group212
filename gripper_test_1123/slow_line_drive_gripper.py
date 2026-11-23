@@ -24,10 +24,20 @@ DROPOFF_BAY = 2
 
 FOLLOW_DUTY = 0.60
 RIGHT_FOLLOW_DUTY = 0.60
+# Faster line following on the main line only (23 Nov). Pivots, the axle drive, the
+# corner search, the loading bay line and the dropoff manoeuvres stay at FOLLOW_DUTY.
+MAIN_FOLLOW_DUTY = 0.85
+MAIN_LINE_STAGES = ("TO_FIRST_CORNER", "COUNT_PICKUP", "COUNT_DROPOFF", "TO_HOME_CORNER",
+                    "TO_FINISH")
 # Steering: with only one front sensor on the line, ramp firmly toward it by
 # STEER_RAMP per reading up to ONE_SIDE_STEER. With both on, fade the correction by
 # STEER_STEP per reading so the robot carries past the line edge toward the centre.
 ONE_SIDE_STEER = 0.12
+# On the loading bay line, steer harder: 23 Nov gripper run 3 rode the line edge after
+# the bay pivot and slid off before reaching the box.
+BAY_ONE_SIDE_STEER = 0.20
+# Keep turning this long after the bay pivot finds the bay line (it stopped short of 90).
+BAY_PIVOT_EXTRA_MS = 100
 STEER_RAMP = 0.04
 STEER_STEP = 0.03
 POLL_MS = 10
@@ -60,14 +70,17 @@ PIVOT_TIMEOUT_MS = 5000
 # Bay exits: reverse straight; each wheel stops once its side sensor is on the main line.
 REVERSE_DUTY = 0.50
 REVERSE_TIMEOUT_MS = 4000
-DROPOFF_FORWARD_MS = 1000
+DROPOFF_FORWARD_MS = 600  # 23 Nov: less far into the dropoff bay (was 1000)
+# After opening at the dropoff, reverse this soon so the box is not knocked (23 Nov).
+DROPOFF_RELEASE_MS = 300
+DROPOFF_EXIT_PAUSE_MS = 0  # no extra stop before reversing out of the dropoff bay
 # The loading bay line end only counts after this long ON the bay line (time spent off
 # it recovering does not count), so slipping off just after the pivot is recovered
 # instead of taken as the line end (17 Nov runs 5 and 9). Placeholder.
 PICKUP_SPUR_MIN_MS = 800
 # Reversing does not track straight, so the loading bay is left by backing up briefly
 # and turning 180 degrees instead of reversing to the main line.
-LOADING_REVERSE_MS = 800
+LOADING_REVERSE_MS = 1600  # doubled on 23 Nov (gripper runs)
 # Driving back out of the loading bay the robot can meet the main line at an angle, so
 # each side sensor lighting within this window of the other means the main line.
 MAIN_LINE_PAIR_WINDOW_MS = 300
@@ -75,8 +88,12 @@ MAIN_LINE_PAIR_WINDOW_MS = 300
 # line once or twice depending on position (17 Nov runs 11 and 12), so contacts starting
 # within TURN_180_MERGE_MS of the previous one ending count as the same line. A time
 # minimum failed because the turn speed varied between runs (17 Nov runs 8-10).
-TURN_180_LINE = 2
+TURN_180_LINE = 3  # 1.6 s back-up: main line, neighbouring bay line, own bay line
 TURN_180_MERGE_MS = 400
+# The 1.6 s back-up only sometimes reaches the main line, so the own bay line is the 3rd
+# or the 2nd line. Own-line contacts came 3.5-4.8 s into the turn; wrong lines by 2.6 s.
+# Stop on the 2nd line too if it starts this late (23 Nov: overshot past 360).
+TURN_180_LATE_MS = 3000
 # The 180-degree turn can be slow (17 Nov run 12 reached 180 just after 5 s).
 TURN_180_TIMEOUT_MS = 8000
 
@@ -122,12 +139,14 @@ class _Pivot:
     """
 
     def __init__(self, side, now, axle_ms=AXLE_ALIGN_MS, line_number=1, merge_ms=0,
-                 timeout_ms=PIVOT_TIMEOUT_MS):
+                 timeout_ms=PIVOT_TIMEOUT_MS, late_ms=None):
         self.side = side
         self.axle_ms = axle_ms
         self.line_number = line_number
         self.merge_ms = merge_ms
         self.timeout_ms = timeout_ms
+        self.late_ms = late_ms
+        self.contact_at = 0
         self.gap_started = None
         self.label = "PIVOT " + side
         self.started = now
@@ -178,10 +197,13 @@ class _Pivot:
                         self.side, elapsed, gap, self.contacts, self.line_number))
                 else:
                     self.contacts += 1
+                    self.contact_at = elapsed
                     output("Pivot %s: line contact %d/%d at %d ms%s" % (
                         self.side, self.contacts, self.line_number, elapsed,
                         "" if gap is None else ", %d ms gap" % gap))
-            if self.in_contact and self.contacts >= self.line_number:
+            late = (self.late_ms is not None and self.contacts >= self.line_number - 1
+                    and self.contacts >= 1 and self.contact_at >= PIVOT_STOP_MS + self.late_ms)
+            if self.in_contact and (self.contacts >= self.line_number or late):
                 if front_left:
                     self.left_seen = now
                 if front_right:
@@ -196,6 +218,31 @@ class _Pivot:
             # Stop while confirming so the line is not swept past.
             drive.stop()
         elif self.side == "LEFT":
+            drive.write(-PIVOT_DUTY, PIVOT_DUTY)
+        else:
+            drive.write(PIVOT_DUTY, -PIVOT_DUTY)
+        return None
+
+
+class _PivotPlus:
+    """Run a pivot, then keep turning the same way for extra_ms past the line."""
+
+    def __init__(self, pivot, extra_ms):
+        self.pivot = pivot
+        self.extra_ms = extra_ms
+        self.label = pivot.label
+        self.done_at = None
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.done_at is None:
+            result = self.pivot.step(drive, clock, now, pattern, output)
+            if result != "DONE" or self.extra_ms <= 0:
+                return result
+            self.done_at = now
+            self.label = self.pivot.label + " EXTRA"
+        if clock.diff_ms(now, self.done_at) >= self.extra_ms:
+            return "DONE"
+        if self.pivot.side == "LEFT":
             drive.write(-PIVOT_DUTY, PIVOT_DUTY)
         else:
             drive.write(PIVOT_DUTY, -PIVOT_DUTY)
@@ -224,6 +271,7 @@ class _Turnaround:
             # The fronts are back on the bay line, so they must leave it before lines
             # are counted: the neighbouring bay line, then the own bay line at 180.
             self.pivot = _Pivot("LEFT", now, axle_ms=0, line_number=TURN_180_LINE,
+                                late_ms=TURN_180_LATE_MS,
                                 merge_ms=TURN_180_MERGE_MS, timeout_ms=TURN_180_TIMEOUT_MS)
             self.label = "TURN 180"
             output("Loading bay: backed up, turning 180 degrees")
@@ -233,8 +281,9 @@ class _Turnaround:
 class _BayExit:
     """Reverse out of a bay spur, square up on the main line, then pivot left onto it."""
 
-    def __init__(self, bay, now):
+    def __init__(self, bay, now, pause_ms=PIVOT_STOP_MS):
         self.bay = bay
+        self.pause_ms = pause_ms
         self.label = "REVERSE"
         self.started = now
         self.left_samples = 0
@@ -249,10 +298,10 @@ class _BayExit:
             return self.pivot.step(drive, clock, now, pattern, output)
         left, right = pattern[2], pattern[3]
         elapsed = clock.diff_ms(now, self.started)
-        if elapsed < PIVOT_STOP_MS:
+        if elapsed < self.pause_ms:
             drive.stop()
             return None
-        if elapsed >= PIVOT_STOP_MS + REVERSE_TIMEOUT_MS:
+        if elapsed >= self.pause_ms + REVERSE_TIMEOUT_MS:
             return "%s bay reverse timed out before both side sensors lit; stopped" % self.bay
         self.left_samples = self.left_samples + 1 if left else 0
         self.right_samples = self.right_samples + 1 if right else 0
@@ -291,9 +340,22 @@ GRIPPER_MIN_US = 500
 GRIPPER_MAX_US = 2500
 GRIPPER_SPAN_DEG = 270
 GRIPPER_WAIT_MS = 3000
-# Opening and closing angles reported from the user's test on 20 November 2026.
-GRIPPER_OPEN_DEG = 260
-GRIPPER_CLOSED_DEG = 270
+# The arm was refitted on 23 November 2026 because 270 degrees (the servo's limit) did
+# not close far enough. Open 10 degrees wider than the refit position (180), closed at 195.
+GRIPPER_OPEN_DEG = 170
+GRIPPER_CLOSED_DEG = 195
+# Tilt servo on J36 = Servo 2 (GP13), open/close on J35 = Servo 1 (GP15); identified by
+# moving GP13 on 23 November 2026. 0 degrees is tilted up, 15 degrees is down; the
+# allowed range is 0..15. Carry tilted up; tilt down to pick up and to put down.
+TILT_GPIO = 13
+TILT_DOWN_DEG = 15
+TILT_CARRY_DEG = 0
+# Pickup closes during its GRIPPER_WAIT_MS stop and tilts up once the 180 turn is done.
+# Dropoff tilts down, then opens after this delay within its stop.
+TILT_STEP_MS = 1500
+# After the loading bay line end is confirmed, drive this much further forward before
+# closing, so the gripper reaches the box (23 Nov: it stopped short).
+PICKUP_END_FORWARD_MS = 300
 
 
 def _valid_gripper_angles(open_deg, closed_deg):
@@ -307,28 +369,79 @@ def _valid_gripper_angles(open_deg, closed_deg):
 class ServoGripper:
     """Command a three-wire servo; angle commands are not measured grip evidence."""
 
-    def __init__(self, Pin, PWM, open_deg, closed_deg, gpio=GRIPPER_GPIO):
+    def __init__(self, Pin, PWM, open_deg, closed_deg, gpio=GRIPPER_GPIO, tilt_gpio=None):
         _valid_gripper_angles(open_deg, closed_deg)
-        if gpio not in (13, 15):
-            raise ValueError("Use Servo 1 GP15 or Servo 2 GP13")
+        if gpio not in (13, 15) or tilt_gpio not in (None, 13, 15) or tilt_gpio == gpio:
+            raise ValueError("Use Servo 1 GP15 and Servo 2 GP13, one servo each")
         self.open_deg = open_deg
         self.closed_deg = closed_deg
-        self.pwm = PWM(Pin(gpio))
-        self.pwm.duty_u16(0)
-        self.pwm.freq(GRIPPER_PWM_HZ)
+        self.pwm = self._servo(Pin, PWM, gpio)
+        self.tilt_pwm = None if tilt_gpio is None else self._servo(Pin, PWM, tilt_gpio)
         self.last_command = None
+        self.last_tilt = None
 
-    def _write(self, angle):
+    @staticmethod
+    def _servo(Pin, PWM, gpio):
+        pwm = PWM(Pin(gpio))
+        pwm.duty_u16(0)
+        pwm.freq(GRIPPER_PWM_HZ)
+        return pwm
+
+    @staticmethod
+    def _duty(angle):
         pulse_us = GRIPPER_MIN_US + angle * (GRIPPER_MAX_US - GRIPPER_MIN_US) / GRIPPER_SPAN_DEG
         period_us = 1000000 // GRIPPER_PWM_HZ
-        self.pwm.duty_u16(int(pulse_us * 65535 / period_us))
+        return int(pulse_us * 65535 / period_us)
+
+    def _write(self, angle):
+        self.pwm.duty_u16(self._duty(angle))
         self.last_command = angle
+
+    def _tilt(self, angle):
+        if self.tilt_pwm is not None:
+            self.tilt_pwm.duty_u16(self._duty(angle))
+            self.last_tilt = angle
+
+    def tilt_down(self):
+        self._tilt(TILT_DOWN_DEG)
+
+    def tilt_carry(self):
+        self._tilt(TILT_CARRY_DEG)
 
     def close(self):
         self._write(self.closed_deg)
 
     def open(self):
         self._write(self.open_deg)
+
+
+def _tilt(gripper, name):
+    """Command the tilt servo if this gripper has one."""
+    command = getattr(gripper, name, None)
+    if command is not None:
+        command()
+
+
+class _ForwardThen:
+    """Drive straight forward for ms, then hand over to the next action."""
+
+    def __init__(self, ms, then, now):
+        self.ms = ms
+        self.then = then
+        self.started = now
+        self.label = "FORWARD TO BOX"
+        self.handed_over = False
+
+    def step(self, drive, clock, now, pattern, output):
+        if not self.handed_over:
+            if clock.diff_ms(now, self.started) < self.ms:
+                drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+                return None
+            self.handed_over = True
+            # The gripper wait starts now, after the forward drive.
+            self.then.started = now
+        self.label = self.then.label
+        return self.then.step(drive, clock, now, pattern, output)
 
 
 class _GripThenMove:
@@ -340,6 +453,7 @@ class _GripThenMove:
         self.motion_factory = motion_factory
         self.started = now
         self.commanded = False
+        self.second_done = False
         self.motion = None
         self.label = "GRIPPER " + command
 
@@ -350,13 +464,24 @@ class _GripThenMove:
                 if self.command == "CLOSE":
                     self.gripper.close()
                 elif self.command == "OPEN":
-                    self.gripper.open()
+                    _tilt(self.gripper, "tilt_down")
                 else:
                     raise ValueError("Unknown gripper command")
                 self.commanded = True
-                output("Gripper %s commanded: stopped for %d ms (no grip feedback)" %
-                       (self.command, GRIPPER_WAIT_MS))
-            if clock.diff_ms(now, self.started) < GRIPPER_WAIT_MS:
+                output("Gripper %s commanded (%s first): stopped for %d ms (no grip feedback)" %
+                       (self.command, "close" if self.command == "CLOSE" else "tilt down",
+                        GRIPPER_WAIT_MS if self.command == "CLOSE"
+                        else TILT_STEP_MS + DROPOFF_RELEASE_MS))
+            if (not self.second_done and self.command == "OPEN"
+                    and clock.diff_ms(now, self.started) >= TILT_STEP_MS):
+                # Dropoff: open after tilting down. (Pickup tilts up after the 180 turn.)
+                self.gripper.open()
+                self.second_done = True
+                output("Gripper OPEN: open commanded")
+            # Dropoff reverses DROPOFF_RELEASE_MS after opening; pickup waits the full time.
+            wait_ms = (TILT_STEP_MS + DROPOFF_RELEASE_MS if self.command == "OPEN"
+                       else GRIPPER_WAIT_MS)
+            if clock.diff_ms(now, self.started) < wait_ms:
                 return None
             # The movement's pause and deadlines start AFTER the gripper wait.
             self.motion = self.motion_factory(now)
@@ -457,6 +582,10 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
                     forward_started = now
                     drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
                     output(_STAGE_MESSAGES[stage])
+                    if stage == "PICKUP_EXIT":
+                        # Carry tilted up only once turned around (23 Nov).
+                        _tilt(gripper, "tilt_carry")
+                        output("Gripper: tilt up to carry commanded")
                 elif result is not None:
                     return result
             elif stage == "DROPOFF_FORWARD":
@@ -465,7 +594,7 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
                 else:
                     drive.stop()
                     action = _GripThenMove(gripper, "OPEN",
-                                           lambda started: _BayExit("Dropoff", started), now)
+                                           lambda started: _BayExit("Dropoff", started, pause_ms=DROPOFF_EXIT_PAUSE_MS), now)
                     next_stage = "TO_HOME_CORNER"
                     action.step(drive, clock, now, pattern, output)
                     output("Dropoff forward done: opening gripper before reversing")
@@ -474,7 +603,11 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
                 drive.stop()
                 end_samples += 1
                 if end_samples >= MARKER_CONFIRMATIONS:
-                    action = _GripThenMove(gripper, "CLOSE", _Turnaround, now)
+                    grip = _GripThenMove(gripper, "CLOSE", _Turnaround, now)
+                    if PICKUP_END_FORWARD_MS > 0:
+                        action = _ForwardThen(PICKUP_END_FORWARD_MS, grip, now)
+                    else:
+                        action = grip
                     next_stage = "PICKUP_EXIT"
                     action.step(drive, clock, now, pattern, output)
                     output("Loading bay line ended: closing gripper before backing up")
@@ -550,7 +683,8 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
                             branch_samples = 0
                             output("%s branch %d/%d" % (side, branch_count, target))
                             if branch_count == target:
-                                action, next_stage = _Pivot(side, now), bay_stage
+                                extra = BAY_PIVOT_EXTRA_MS if bay_stage == "PICKUP_SPUR" else 0
+                                action, next_stage = _PivotPlus(_Pivot(side, now), extra), bay_stage
                                 output("Pivoting %s into the bay" % side)
                 if stage == "TO_FINISH":
                     if not finish_marker_seen:
@@ -567,13 +701,15 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
                     # A positive error steers right by increasing the left-wheel command.
                     error = front_right - front_left
                     if error:
-                        target_steer = error * ONE_SIDE_STEER
+                        target_steer = error * (BAY_ONE_SIDE_STEER if stage == "PICKUP_SPUR"
+                                                else ONE_SIDE_STEER)
                         steer = max(steer - STEER_RAMP, min(steer + STEER_RAMP, target_steer))
                     else:
                         steer = max(steer - STEER_STEP, min(steer + STEER_STEP, 0))
                     mode = stage + (" | CORRECT RIGHT" if steer > 0 else
                                     " | CORRECT LEFT" if steer < 0 else " | STRAIGHT")
-                    drive.write(FOLLOW_DUTY + steer, RIGHT_FOLLOW_DUTY - steer)
+                    base = MAIN_FOLLOW_DUTY if stage in MAIN_LINE_STAGES else FOLLOW_DUTY
+                    drive.write(base + steer, base - steer)
             feedback = (pattern, mode)
             if feedback != last_feedback:
                 output("FL/FR/SL/SR=%s | %s" % ("".join(map(str, pattern)), mode))
@@ -695,6 +831,7 @@ def open_gripper_before_route(gripper, drive, clock, output=print):
     drive.stop()
     try:
         gripper.open()
+        _tilt(gripper, "tilt_down")
         started = clock.now_ms()
         output("Opening gripper to %s degrees: stopped for %d ms before departure" %
                (GRIPPER_OPEN_DEG, GRIPPER_WAIT_MS))
@@ -736,7 +873,8 @@ def board_main():
     motors = ((left_dir, left_pwm, POWERED_LEFT_FORWARD_SIGN), DRIVE_MOTORS[1])
     drive = build_drive(Pin, PWM, motor_config=motors)
     try:
-        gripper = ServoGripper(Pin, PWM, GRIPPER_OPEN_DEG, GRIPPER_CLOSED_DEG)
+        gripper = ServoGripper(Pin, PWM, GRIPPER_OPEN_DEG, GRIPPER_CLOSED_DEG,
+                               tilt_gpio=TILT_GPIO)
         while True:
             command = input("Type start to open the gripper and begin (q to quit): ").strip().lower()
             if command == "q":
