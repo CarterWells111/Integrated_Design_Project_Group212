@@ -346,8 +346,8 @@ GRIPPER_MAX_US = 2500
 GRIPPER_SPAN_DEG = 270
 GRIPPER_WAIT_MS = 3000
 # The arm was refitted on 23 November 2026 because 270 degrees (the servo's limit) did
-# not close far enough. Open 10 degrees wider than the refit position (180), closed at 195.
-GRIPPER_OPEN_DEG = 170
+# not close far enough. The latest requested startup opening is 175 degrees (24 Nov).
+GRIPPER_OPEN_DEG = 175
 GRIPPER_CLOSED_DEG = 195
 # Tilt servo on J36 = Servo 2 (GP13), open/close on J35 = Servo 1 (GP15); identified by
 # moving GP13 on 23 November 2026. 0 degrees is tilted up, 15 degrees is down; the
@@ -847,7 +847,166 @@ def open_gripper_before_route(gripper, drive, clock, output=print):
         drive.stop()
 
 
-FIRST_COMPETITION_REVISION = "first-competition-v1"
+# Direct links between adjacent rack spurs. The final/selected bay still uses
+# the original reverse/180-degree departure. Durations need vehicle tuning.
+BAY_LINK_REVERSE_MS = 2000
+BAY_LINK_REVERSE_DUTY = REVERSE_DUTY
+BAY_LINK_FORWARD_MIN_MS = 500
+BAY_LINK_FORWARD_TIMEOUT_MS = 5000
+BAY_LINK_REVERSE_CONFIRM_TIMEOUT_MS = 1000
+BAY_LINK_REQUIRE_REVERSE_PAIR = True
+BAY_LINK_REQUIRE_DARK_ADVANCE = True
+BAY_LINK_REQUIRE_CLEAR_EXIT = True
+BAY_LINK_CONFIRMATIONS = MARKER_CONFIRMATIONS
+
+
+class _BayLinkPivot:
+    """Original quarter-turn with exact live front-pair confirmation.
+
+    Side readings are ignored on the first turn. The second turn also requires
+    both sides LOW. No axle approach or extra turn is added to this connector.
+    """
+
+    def __init__(self, side, now, require_clear_sides=False):
+        self.pivot = _Pivot(side, now, axle_ms=0)
+        self.require_clear_sides = require_clear_sides
+        self.samples = 0
+        self.label = "BAY LINK PIVOT " + side
+
+    def step(self, drive, clock, now, pattern, output):
+        result = self.pivot.step(drive, clock, now, pattern, output)
+        if result is not None and result != "DONE":
+            return result
+        eligible = pattern[:2] == (1, 1) and (
+            not self.require_clear_sides or pattern[2:] == (0, 0))
+        if result == "DONE" and eligible:
+            drive.stop()
+            self.samples += 1
+            return "DONE" if self.samples >= BAY_LINK_CONFIRMATIONS else None
+        self.samples = 0
+        if result == "DONE":
+            # The inherited near-pair detector may accept a single live front,
+            # or a crossing with side lights. Continue the same turn until this
+            # connector's live signature is confirmed or its timeout expires.
+            if self.pivot.side == "LEFT":
+                drive.write(-PIVOT_DUTY, PIVOT_DUTY)
+            else:
+                drive.write(PIVOT_DUTY, -PIVOT_DUTY)
+        return None
+
+
+class _BayLink:
+    """Reverse, quarter-turn, advance through dark, opposite turn to next spur."""
+
+    def __init__(self, first_side, now, forward_ms=None, reverse_ms=None,
+                 require_reverse_pair=None, require_dark_advance=None,
+                 require_clear_exit=None):
+        if first_side not in ("LEFT", "RIGHT"):
+            raise ValueError("A bay link needs a physical LEFT or RIGHT first turn")
+        self.forward_ms = BAY_LINK_FORWARD_MIN_MS if forward_ms is None else forward_ms
+        self.reverse_ms = BAY_LINK_REVERSE_MS if reverse_ms is None else reverse_ms
+        self.require_reverse_pair = (BAY_LINK_REQUIRE_REVERSE_PAIR if require_reverse_pair is None
+                                     else require_reverse_pair)
+        self.require_dark_advance = (BAY_LINK_REQUIRE_DARK_ADVANCE if require_dark_advance is None
+                                     else require_dark_advance)
+        self.require_clear_exit = (BAY_LINK_REQUIRE_CLEAR_EXIT if require_clear_exit is None
+                                   else require_clear_exit)
+        durations = (self.reverse_ms, self.forward_ms,
+                     BAY_LINK_FORWARD_TIMEOUT_MS, BAY_LINK_REVERSE_CONFIRM_TIMEOUT_MS)
+        if (any(type(value) is not int or not 0 < value < (1 << 29) for value in durations)
+                or BAY_LINK_FORWARD_TIMEOUT_MS <= self.forward_ms
+                or type(BAY_LINK_CONFIRMATIONS) is not int or BAY_LINK_CONFIRMATIONS < 1
+                or type(self.require_reverse_pair) is not bool
+                or type(self.require_dark_advance) is not bool
+                or type(self.require_clear_exit) is not bool
+                or type(BAY_LINK_REVERSE_DUTY) not in (int, float)
+                or not 0 < BAY_LINK_REVERSE_DUTY <= 1):
+            raise ValueError("Invalid adjacent bay link configuration")
+        self.first_side = first_side
+        self.second_side = "RIGHT" if first_side == "LEFT" else "LEFT"
+        self.phase = "REVERSE"
+        self.started = now
+        self.samples = 0
+        self.pivot = None
+        self.label = "BAY LINK REVERSE"
+
+    def step(self, drive, clock, now, pattern, output):
+        elapsed = clock.diff_ms(now, self.started)
+        if self.phase == "REVERSE":
+            if elapsed < PIVOT_STOP_MS:
+                drive.stop()
+            elif elapsed < PIVOT_STOP_MS + self.reverse_ms:
+                drive.write(-BAY_LINK_REVERSE_DUTY, -BAY_LINK_REVERSE_DUTY)
+            else:
+                drive.stop()
+                if self.require_reverse_pair:
+                    self.phase = "REVERSE_CONFIRM"
+                    self.started = now
+                    self.label = "BAY LINK CONFIRM START LINE"
+                    self.samples = 0
+                else:
+                    self._begin_first_pivot(now, output)
+            return None
+        if self.phase == "REVERSE_CONFIRM":
+            drive.stop()
+            if elapsed >= BAY_LINK_REVERSE_CONFIRM_TIMEOUT_MS:
+                return "Bay link reverse ended without a stable front pair; stopped"
+            self.samples = self.samples + 1 if pattern[:2] == (1, 1) else 0
+            if self.samples >= BAY_LINK_CONFIRMATIONS:
+                self._begin_first_pivot(now, output)
+            return None
+        if self.phase in ("FIRST_PIVOT", "SECOND_PIVOT"):
+            result = self.pivot.step(drive, clock, now, pattern, output)
+            if result != "DONE":
+                return result
+            drive.stop()
+            if self.phase == "SECOND_PIVOT":
+                output("Bay link: next spur aligned at stable %s" % (
+                    "1100" if self.require_clear_exit else "front pair HIGH"))
+                return "DONE"
+            self.phase = "ADVANCE"
+            self.started = now
+            self.samples = 0
+            self.label = "BAY LINK ADVANCE TO DARK"
+            if self.require_dark_advance:
+                output("Bay link: front pair found; advance at least %d ms, then require 0000" %
+                       self.forward_ms)
+            else:
+                self.label = "BAY LINK TIMED ADVANCE"
+                output("Bay link: front pair found; advance %d ms, then pivot in place" %
+                       self.forward_ms)
+            drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+            return None
+        if self.phase == "ADVANCE":
+            if elapsed >= BAY_LINK_FORWARD_TIMEOUT_MS:
+                return "Bay link advance timed out before stable 0000; stopped"
+            self.samples = self.samples + 1 if elapsed >= self.forward_ms and not any(pattern) else 0
+            ready = (self.samples >= BAY_LINK_CONFIRMATIONS if self.require_dark_advance
+                     else elapsed >= self.forward_ms)
+            if ready:
+                drive.stop()
+                self.pivot = _BayLinkPivot(self.second_side, now,
+                                          require_clear_sides=self.require_clear_exit)
+                self.phase = "SECOND_PIVOT"
+                self.label = self.pivot.label
+                output("Bay link: %s; pivot %s to next spur" % (
+                    "stable 0000" if self.require_dark_advance else "advance complete",
+                    self.second_side))
+            else:
+                # This crosses the unmarked gap between spurs. Normal line-loss,
+                # branch and front-steering logic must not take over this action.
+                drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+            return None
+        return "Invalid bay link phase; stopped"
+
+    def _begin_first_pivot(self, now, output):
+        self.pivot = _BayLinkPivot(self.first_side, now)
+        self.phase = "FIRST_PIVOT"
+        self.label = self.pivot.label
+        output("Bay link: pivot %s; ignore both side sensors" % self.first_side)
+
+
+FIRST_COMPETITION_REVISION = "first-competition-v2-bay-links"
 # Provisional, user-approved reset strategy: turn towards the ramp, then reverse
 # slowly to the all-HIGH starting pose. These are not measured vehicle settings.
 HOME_RESET_REVERSE_DUTY = 0.30

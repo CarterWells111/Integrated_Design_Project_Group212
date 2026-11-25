@@ -1,6 +1,6 @@
 """Shared execution for the three additional Competition test entries.
 
-The existing A-lower entry and the copied vehicle-tuned actions stay unchanged.
+All four routes reuse the validated rack-link, reverse and pickup-return actions.
 Only the selected entry calls board_main; imports do not initialise hardware.
 """
 
@@ -12,6 +12,7 @@ except ImportError:
     import field_map
 
 core = lower.core
+COMMON_REVISION = "competition-routes-v7-bl-unlimited-trim"
 
 
 def opposite(side):
@@ -68,6 +69,51 @@ class BothSidesGate:
         return self.high >= core.MARKER_CONFIRMATIONS
 
 
+class _EntryTrimBayLink(core._BayLink):
+    """After normal next-spur alignment, trim RIGHT to live FL=1/FR=0."""
+
+    def __init__(self, link, duty, timeout_ms):
+        if (type(duty) not in (int, float) or not 0 < duty <= 1
+                or timeout_ms is not None and (
+                    type(timeout_ms) is not int or not 0 < timeout_ms < (1 << 29))):
+            raise ValueError("Invalid bay-entry trim configuration")
+        core._BayLink.__init__(self, link.first_side, link.started,
+                              forward_ms=link.forward_ms, reverse_ms=link.reverse_ms,
+                              require_reverse_pair=link.require_reverse_pair,
+                              require_dark_advance=link.require_dark_advance,
+                              require_clear_exit=link.require_clear_exit)
+        self.trim_duty = duty
+        self.trim_timeout_ms = timeout_ms
+        self.confirmed_entry = False
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.phase != "ENTRY_TRIM":
+            result = core._BayLink.step(self, drive, clock, now, pattern, output)
+            if result != "DONE":
+                return result
+            # The original turn has observed a stable front pair. Keep that
+            # evidence even though the trim finishes with only FL illuminated.
+            self.confirmed_entry = True
+            self.phase = "ENTRY_TRIM"
+            self.started = now
+            self.samples = 0
+            self.label = "BAY ENTRY TRIM RIGHT TO FL=1 FR=0"
+            output("Bay entry: slow RIGHT trim until front LEFT HIGH and front RIGHT LOW")
+        if (self.trim_timeout_ms is not None and
+                clock.diff_ms(now, self.started) >= self.trim_timeout_ms):
+            return "Bay entry RIGHT trim timed out before stable FL=1 FR=0; stopped"
+        if pattern[:2] == (1, 0):
+            drive.stop()
+            self.samples += 1
+            if self.samples >= core.MARKER_CONFIRMATIONS:
+                output("Bay entry: stable FL=1 FR=0; resume straight following")
+                return "DONE"
+        else:
+            self.samples = 0
+            drive.write(self.trim_duty, -self.trim_duty)
+        return None
+
+
 class RouteController(lower.CompetitionController):
     """Profile-specific route using the original pivot, reverse and servo actions."""
 
@@ -81,6 +127,9 @@ class RouteController(lower.CompetitionController):
         if not 0 < profile["ramp_duty"] <= 1 - core.ONE_SIDE_STEER:
             raise ValueError("Ramp duty must leave room for the original steering correction")
         self.profile = dict(profile)
+        self.pickup_turn_contacts = self.profile.get("pickup_turn_contacts", lower.AL_PICKUP_TURN_CONTACTS)
+        if type(self.pickup_turn_contacts) is not int or self.pickup_turn_contacts < 1:
+            raise ValueError("Pickup turn contacts must be a positive integer")
         self.rack = rack
         self.upper = level == "U"
         self.slots = field_map.rack_slots(rack, level)
@@ -89,6 +138,9 @@ class RouteController(lower.CompetitionController):
         # Facing north: upper A is left, upper B right; lower racks are inward.
         self.spur_side = ("LEFT" if rack == "A" else "RIGHT") if self.upper else (
             "RIGHT" if rack == "A" else "LEFT")
+        self.unload_side = self.profile.get("unload_side", opposite(self.spur_side))
+        if self.unload_side not in ("LEFT", "RIGHT"):
+            raise ValueError("Unloading branch side must be LEFT or RIGHT")
         self.outer_inward = "RIGHT" if rack == "A" else "LEFT"
         self.home_corner = opposite(self.outer_inward)
         self.start_side = "LEFT" if rack == "A" else "RIGHT"
@@ -127,12 +179,31 @@ class RouteController(lower.CompetitionController):
             self.output("Upper departure: 1111 -> sides clear -> box edge -> sides clear; then count rows")
         else:
             self._stage("START_ALIGN", now)
-            self._begin(self._reflect(lower._StartTurn(now), self.start_side == "RIGHT"), "DEPART")
-            self.output("Initial pivot " + self.start_side + "; ignore the departure crossing")
+            self._begin(self._reflect(lower._StartDeparture(now, start_on_drive=True),
+                                     self.start_side == "RIGHT"), "DEPART")
+            self.output("Start forward %d ms, then pivot %s; confirm fronts, ignore departure crossing" %
+                        (lower.START_FORWARD_MS, self.start_side))
         if self.detector is None:
             self.output("TEST pickup: %s; no magnetic detection or secured-grip evidence" %
                         ("none" if self.test_pickup_bay is None else self.slots[self.test_pickup_bay - 1]))
         return None
+
+    def _bay_link(self, side, now):
+        reverse_ms = self.profile.get("bay_link_reverse_overrides", {}).get(
+            self.bay, lower.AL_BAY_LINK_REVERSE_MS)
+        action = lower.CompetitionController._bay_link(self, side, now, reverse_ms=reverse_ms)
+        self.output("%s connector reverse: %d ms" % (self.slots[self.bay - 1], reverse_ms))
+        if "bay_entry_trim_duty" in self.profile:
+            action = _EntryTrimBayLink(action, self.profile["bay_entry_trim_duty"],
+                                      self.profile["bay_entry_trim_timeout_ms"])
+        return action
+
+    def _loading_branch_target(self):
+        base = field_map.return_branches(self.outer_aisle, self.slots[self.bay - 1], self.destination)
+        adjustment = self.profile.get("unload_branch_adjustment", 0)
+        if type(adjustment) is not int or base + adjustment < 1:
+            raise ValueError("Invalid observed unloading branch count")
+        return base + adjustment
 
     def _at_spur_end(self, now):
         name = self.slots[self.bay - 1]
@@ -143,9 +214,17 @@ class RouteController(lower.CompetitionController):
                                            "PICK" if take else "SKIP"))
         if take:
             self.pickup_commanded = True
-            action = core._GripThenMove(self.gripper, "CLOSE", core._Turnaround, now)
-            if core.PICKUP_END_FORWARD_MS > 0:
+            factory = lambda started: lower._PickupTurnaround(started, self.pickup_turn_contacts)
+            action = core._GripThenMove(self.gripper, "CLOSE", factory, now)
+            if self.bay != 6 and core.PICKUP_END_FORWARD_MS > 0:
                 action = core._ForwardThen(core.PICKUP_END_FORWARD_MS, action, now)
+        elif self.bay < 6:
+            first_side = opposite(self.spur_side)
+            self.next_bay = self.bay + 1
+            self.output("Direct bay link: %s -> %s | %s then %s" %
+                        (name, self.slots[self.next_bay - 1], first_side, self.spur_side))
+            self._begin(self._bay_link(first_side, now), "SPUR_IN")
+            return None
         else:
             action = core._Turnaround(now)
         # The source turnaround turns LEFT in a westbound spur. Reflect it for
@@ -183,7 +262,8 @@ class RouteController(lower.CompetitionController):
             if self.lost_since is None:
                 self.lost_since = now
             if self.clock.diff_ms(now, self.lost_since) >= core.LINE_LOST_LIMIT_MS:
-                return self.stop("Front sensors off the line for too long; stopped")
+                return self.stop("Front sensors off the line for too long; stopped | %s | %s" %
+                                 (self.stage, self.slots[self.bay - 1]))
             self.steer = max(self.steer - core.STEER_STEP,
                              min(self.steer + core.STEER_STEP, 0))
             if self.last_front_side and self.stage not in (
@@ -210,8 +290,14 @@ class RouteController(lower.CompetitionController):
         if self.action is not None:
             result = self.action.step(self.drive, self.clock, now, pattern, self.output)
             if result == "DONE":
+                confirmed_entry = getattr(self.action, "confirmed_entry", False)
                 self.action = None
+                if self.next_bay is not None:
+                    self.bay = self.next_bay
+                    self.next_bay = None
                 self._stage(self.next_stage, now)
+                if self.stage == "SPUR_IN":
+                    self.spur_entry_confirmed = confirmed_entry or pattern[:2] == (1, 1)
                 if self.stage == "DEPART":
                     self.departure_started = now
                 if self.stage == "SPUR_EXIT" and self.pickup_commanded:
@@ -235,7 +321,9 @@ class RouteController(lower.CompetitionController):
                 self.crossing.armed = True
                 self.branch.armed = True
         elif self.stage in ("BOX_EXIT_CROSS", "TO_BOX_EDGE", "TO_RAMP_BASE"):
-            if self.crossing.observe(pattern):
+            crossed = (self._observe_start_sides(pattern) if self.stage == "BOX_EXIT_CROSS"
+                       else self.crossing.observe(pattern))
+            if crossed:
                 if self.stage == "BOX_EXIT_CROSS":
                     self.output("Box exit edge ignored: clear it before counting upper row 1")
                     self._stage("BOX_EXIT_CLEAR", now)
@@ -248,8 +336,7 @@ class RouteController(lower.CompetitionController):
                     return None
         elif self.stage == "DEPART":
             if not self.start_cross_seen:
-                self.start_high_samples = self.start_high_samples + 1 if left and right else 0
-                self.start_cross_seen = self.start_high_samples >= core.MARKER_CONFIRMATIONS
+                self._observe_start_sides(pattern)
             else:
                 self.start_clear_samples = self.start_clear_samples + 1 if not (left or right) else 0
                 if self.start_clear_samples >= core.MARKER_CONFIRMATIONS:
@@ -277,8 +364,8 @@ class RouteController(lower.CompetitionController):
             elif self.stage == "COUNT_DOWN_ROWS":
                 side, target, next_stage = opposite(self.spur_side), self.bay - 1, "TO_BOX_EDGE"
             elif self.stage == "COUNT_LOADING":
-                side = opposite(self.spur_side)
-                target = field_map.return_branches(self.outer_aisle, self.slots[self.bay - 1], self.destination)
+                side = self.unload_side
+                target = self._loading_branch_target()
                 next_stage = "LOADING_FORWARD"
             else:
                 side = self.outer_inward
@@ -296,23 +383,13 @@ class RouteController(lower.CompetitionController):
                         self._begin(self._pivot(side, now, bay=next_stage == "SPUR_IN"), next_stage)
                         return None
         elif self.stage == "SPUR_IN":
-            if fl or fr:
-                self.spur_on_line_ms += delta
-            if not any(pattern) and self.spur_on_line_ms >= core.PICKUP_SPUR_MIN_MS:
-                self.drive.stop()
-                self.end_samples += 1
-                if self.end_samples >= core.MARKER_CONFIRMATIONS:
+            ended = self._observe_spur_end(pattern, delta)
+            if ended is not None:
+                if ended:
                     return self._at_spur_end(now)
                 return None
-            self.end_samples = 0
         elif self.stage == "SPUR_EXIT":
-            if left:
-                self.exit_left_seen = now
-            if right:
-                self.exit_right_seen = now
-            if (self.exit_left_seen is not None and self.exit_right_seen is not None
-                    and abs(self.clock.diff_ms(self.exit_left_seen, self.exit_right_seen))
-                    <= core.MAIN_LINE_PAIR_WINDOW_MS):
+            if self._observe_spur_exit(pattern, now):
                 if self.pickup_commanded or self.bay == 6:
                     side = opposite(self.spur_side)
                     next_stage = ("COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE") if self.upper else "COUNT_LOADING"
@@ -350,16 +427,18 @@ def run_route(controller_factory, pins, drive, clock, gripper, output=print, **o
     controller = controller_factory(drive, clock, gripper, output, **options)
     try:
         result = controller.start(tuple(pin.value() for pin in pins))
-        output("Competition route | " + controller.profile["name"] + " | FL/FR/SL/SR")
+        output("Competition route | " + COMMON_REVISION + " | " + controller.profile["name"] + " | FL/FR/SL/SR")
         previous = None
         while result is None:
             pattern = tuple(pin.value() for pin in pins)
             result = controller.step(pattern)
             feedback = (pattern, controller.stage,
-                        controller.action.label if controller.action is not None else "FOLLOW")
+                        controller.action.label if controller.action is not None else "FOLLOW",
+                        controller.reverse_drive.last)
             if feedback != previous:
-                output("FL/FR/SL/SR=%s | %s | %s" %
-                       ("".join(map(str, pattern)), feedback[1], feedback[2]))
+                output("FL/FR/SL/SR=%s | %s | %s | Left=%+.3f Right=%+.3f" %
+                       ("".join(map(str, pattern)), feedback[1], feedback[2],
+                        feedback[3][0], feedback[3][1]))
                 previous = feedback
             if result is None:
                 clock.sleep_ms(core.POLL_MS)
@@ -370,6 +449,7 @@ def run_route(controller_factory, pins, drive, clock, gripper, output=print, **o
 
 def board_main(controller_factory, name):
     """Reuse verified wiring; console start and GP22/Ctrl+C stop only."""
+    core.GRIPPER_OPEN_DEG = lower.START_GRIPPER_OPEN_DEG
     core._valid_gripper_angles(core.GRIPPER_OPEN_DEG, core.GRIPPER_CLOSED_DEG)
     from machine import Pin, PWM
 
