@@ -43,6 +43,13 @@ class RouteRig(Rig):
             "COUNT_FIRST", "COUNT_NEXT", "COUNT_DOWN_ROWS") else (
                 "1110" if side == "LEFT" else "1101"), core.SIDE_CONFIRMATIONS)
 
+    def upper_a_exit(self, marker="1110"):
+        c = self.controller
+        self.until(lambda: "AU REVERSE" in c.action.label)
+        self.feed(marker, core.MARKER_CONFIRMATIONS)
+        self.until(lambda: "PIVOT LEFT" in c.action.label)
+        self.pivot_to("TO_BOX_EDGE" if c.bay == 1 else "COUNT_DOWN_ROWS")
+
     def visit(self, bay, take=False):
         c = self.controller
         if bay == 1:
@@ -54,6 +61,9 @@ class RouteRig(Rig):
         self.line_end()
         if not take and bay < 6:
             self.next_bay()
+            return
+        if c.profile["rack"] == "A" and c.upper and c.pickup_commanded:
+            self.upper_a_exit()
             return
         self.turnaround()
         if c.pickup_commanded:
@@ -93,10 +103,10 @@ class RouteRig(Rig):
         self.until(lambda: c.action is not None)
         self.until(lambda: "REVERSE" in c.action.label)
         self.feed("1100", 2)
-        self.feed("0010", core.MARKER_CONFIRMATIONS)
-        if self.command != (0, -core.REVERSE_DUTY):
-            raise AssertionError("Physical left side did not stop the left wheel in reverse")
-        self.feed("0011", core.MARKER_CONFIRMATIONS)
+        self.feed("0010", core.MARKER_CONFIRMATIONS + 1)
+        expected = "PIVOT RIGHT" if c.rack == "A" else "PIVOT LEFT"
+        if c.action.label != expected:
+            raise AssertionError("The first side marker did not start the homeward pivot")
         self.pivot_to("TO_HOME_CORNER")
         self.feed("0010" if c.rack == "A" else "0001", core.SIDE_CONFIRMATIONS)
         self.pivot_to("TO_FINISH")

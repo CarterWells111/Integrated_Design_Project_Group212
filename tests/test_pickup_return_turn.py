@@ -77,6 +77,19 @@ class PickupReturnTurnTests(unittest.TestCase):
         rig.feed("1111", core.TURN_180_TIMEOUT_MS // core.POLL_MS)
         self.assertIn("timed out", rig.result)
 
+    def test_one_contact_turn_ignores_initial_line_until_both_fronts_clear(self):
+        rig = TurnRig(wrapped=True)
+        rig.action = lower._PickupReturnPivot(rig.now, target_contacts=1)
+        rig.feed("1111", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS) // core.POLL_MS + 5)
+        self.assertEqual(rig.action.contacts, 0)
+        self.assertIsNone(rig.result)
+        rig.feed("0011", core.PIVOT_DARK_MS // core.POLL_MS + 2)
+        rig.feed("1011", 5)
+        self.assertIsNone(rig.result)
+        rig.feed("1100", lower.AL_PICKUP_TURN_CONFIRMATIONS)
+        self.assertEqual(rig.result, "DONE")
+        self.assertEqual(rig.action.contacts, 1)
+
     def test_minimum_turn_guard_still_requires_live_front_pair_at_completion(self):
         with patch.object(core, "PIVOT_MIN_MS", 2000):
             rig = TurnRig()
@@ -98,7 +111,8 @@ class PickupReturnTurnTests(unittest.TestCase):
         rig.begin()
         for bay in range(1, 6):
             rig.visit(bay)
-        rig.feed("0000", core.MARKER_CONFIRMATIONS + 1)
+        rig.line_end()
+        rig.feed("0000")
         rig.until(lambda: "TURN 180" in rig.controller.action.label, "0000")
         rig.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS) // core.POLL_MS + 3)
         for contact in range(4):
@@ -126,7 +140,8 @@ class PickupReturnTurnTests(unittest.TestCase):
         rig.begin()
         for bay in range(1, 6):
             rig.visit(bay)
-        rig.feed("0000", core.MARKER_CONFIRMATIONS + 1)
+        rig.line_end()
+        rig.feed("0000")
         rig.turnaround()
         self.assertEqual(rig.controller.stage, "SPUR_EXIT")
         return rig

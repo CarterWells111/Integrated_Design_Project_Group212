@@ -12,7 +12,7 @@ except ImportError:
     import field_map
 
 core = lower.core
-COMMON_REVISION = "competition-routes-v7-bl-unlimited-trim"
+COMMON_REVISION = "competition-routes-v9-spur-end-guard"
 
 
 def opposite(side):
@@ -69,49 +69,37 @@ class BothSidesGate:
         return self.high >= core.MARKER_CONFIRMATIONS
 
 
-class _EntryTrimBayLink(core._BayLink):
-    """After normal next-spur alignment, trim RIGHT to live FL=1/FR=0."""
+AU1_LOCK_MS = 5000
+UPPER_PICKUP_REVERSE_MS = 1000
+AU_EXIT_FORWARD_MS = 600
 
-    def __init__(self, link, duty, timeout_ms):
-        if (type(duty) not in (int, float) or not 0 < duty <= 1
-                or timeout_ms is not None and (
-                    type(timeout_ms) is not int or not 0 < timeout_ms < (1 << 29))):
-            raise ValueError("Invalid bay-entry trim configuration")
-        core._BayLink.__init__(self, link.first_side, link.started,
-                              forward_ms=link.forward_ms, reverse_ms=link.reverse_ms,
-                              require_reverse_pair=link.require_reverse_pair,
-                              require_dark_advance=link.require_dark_advance,
-                              require_clear_exit=link.require_clear_exit)
-        self.trim_duty = duty
-        self.trim_timeout_ms = timeout_ms
-        self.confirmed_entry = False
+
+class _UpperAExit:
+    """Back out to either side marker, stop, advance and align left for descent."""
+
+    def __init__(self, now):
+        self.started = now
+        self.samples = 0
+        self.pivot = None
+        self.label = "AU REVERSE TO MAIN LINE"
 
     def step(self, drive, clock, now, pattern, output):
-        if self.phase != "ENTRY_TRIM":
-            result = core._BayLink.step(self, drive, clock, now, pattern, output)
-            if result != "DONE":
-                return result
-            # The original turn has observed a stable front pair. Keep that
-            # evidence even though the trim finishes with only FL illuminated.
-            self.confirmed_entry = True
-            self.phase = "ENTRY_TRIM"
-            self.started = now
-            self.samples = 0
-            self.label = "BAY ENTRY TRIM RIGHT TO FL=1 FR=0"
-            output("Bay entry: slow RIGHT trim until front LEFT HIGH and front RIGHT LOW")
-        if (self.trim_timeout_ms is not None and
-                clock.diff_ms(now, self.started) >= self.trim_timeout_ms):
-            return "Bay entry RIGHT trim timed out before stable FL=1 FR=0; stopped"
-        if pattern[:2] == (1, 0):
-            drive.stop()
-            self.samples += 1
-            if self.samples >= core.MARKER_CONFIRMATIONS:
-                output("Bay entry: stable FL=1 FR=0; resume straight following")
-                return "DONE"
-        else:
-            self.samples = 0
-            drive.write(self.trim_duty, -self.trim_duty)
-        return None
+        if self.samples < core.MARKER_CONFIRMATIONS:
+            if clock.diff_ms(now, self.started) >= core.REVERSE_TIMEOUT_MS:
+                return "A upper reverse timed out before main-line confirmation; stopped"
+            if any(pattern[2:]):
+                drive.stop()
+                self.samples += 1
+            else:
+                self.samples = 0
+                drive.write(-core.REVERSE_DUTY, -core.REVERSE_DUTY)
+            return None
+        if self.pivot is None:
+            self.pivot = core._Pivot("LEFT", now, axle_ms=AU_EXIT_FORWARD_MS)
+        self.label = ("AU ADVANCE" if clock.diff_ms(now, self.pivot.started) < AU_EXIT_FORWARD_MS
+                      else self.pivot.label)
+        return self.pivot.step(drive, clock, now, pattern, output)
+
 
 
 class RouteController(lower.CompetitionController):
@@ -188,24 +176,31 @@ class RouteController(lower.CompetitionController):
                         ("none" if self.test_pickup_bay is None else self.slots[self.test_pickup_bay - 1]))
         return None
 
-    def _bay_link(self, side, now):
-        reverse_ms = self.profile.get("bay_link_reverse_overrides", {}).get(
-            self.bay, lower.AL_BAY_LINK_REVERSE_MS)
-        action = lower.CompetitionController._bay_link(self, side, now, reverse_ms=reverse_ms)
-        self.output("%s connector reverse: %d ms" % (self.slots[self.bay - 1], reverse_ms))
-        if "bay_entry_trim_duty" in self.profile:
-            action = _EntryTrimBayLink(action, self.profile["bay_entry_trim_duty"],
-                                      self.profile["bay_entry_trim_timeout_ms"])
-        return action
+    def start_from_ramp(self, pattern):
+        """Start A upper from the heading confirmed by the home pivot."""
+        if self.stage != "READY":
+            raise ValueError("Create a new controller for a deliberate new run")
+        if not self.upper or self.rack != "A" or not any(pattern[:2]) or self.gripper is None:
+            return self.stop("A upper needs a confirmed ramp heading and gripper; stopped")
+        now = self.clock.now_ms()
+        self._stage("AU1_LOCK", now)
+        self.output("Ramp heading confirmed: follow for 5 seconds before accepting the first fresh AU1 row")
+        return self._follow(pattern, now)
 
-    def _loading_branch_target(self):
+    def _loading_branch_count(self):
         base = field_map.return_branches(self.outer_aisle, self.slots[self.bay - 1], self.destination)
         adjustment = self.profile.get("unload_branch_adjustment", 0)
-        if type(adjustment) is not int or base + adjustment < 1:
+        if type(adjustment) is not int or base + adjustment < 0:
             raise ValueError("Invalid observed unloading branch count")
         return base + adjustment
 
-    def _at_spur_end(self, now):
+    def _loading_branch_target(self):
+        count = self._loading_branch_count()
+        if count == 0:
+            raise ValueError("Invalid observed unloading branch count")
+        return count
+
+    def _at_spur_end(self, now, reversing=False):
         name = self.slots[self.bay - 1]
         take = self.bay == self.test_pickup_bay if self.detector is None else self.detector(name)
         if type(take) is not bool:
@@ -214,28 +209,43 @@ class RouteController(lower.CompetitionController):
                                            "PICK" if take else "SKIP"))
         if take:
             self.pickup_commanded = True
-            factory = lambda started: lower._PickupTurnaround(started, self.pickup_turn_contacts)
-            action = core._GripThenMove(self.gripper, "CLOSE", factory, now)
+            reverse_ms = UPPER_PICKUP_REVERSE_MS if self.upper else lower.PICKUP_REVERSE_MS
+            factory = lambda started: lower._PickupTurnaround(started, self._loaded_turn_contacts(), reverse_ms)
+            au_exit = self.profile["rack"] == "A" and self.upper
+            action = core._GripThenMove(self.gripper, "CLOSE", _UpperAExit if au_exit else factory, now)
             if self.bay != 6 and core.PICKUP_END_FORWARD_MS > 0:
                 action = core._ForwardThen(core.PICKUP_END_FORWARD_MS, action, now)
+            if au_exit:
+                self._begin(action, "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE")
+                return None
         elif self.bay < 6:
-            first_side = opposite(self.spur_side)
             self.next_bay = self.bay + 1
+            action = self._bay_link(opposite(self.spur_side), now)
             self.output("Direct bay link: %s -> %s | %s then %s" %
-                        (name, self.slots[self.next_bay - 1], first_side, self.spur_side))
-            self._begin(self._bay_link(first_side, now), "SPUR_IN")
+                        (name, self.slots[self.next_bay - 1], action.first_side, action.second_side))
+            if reversing:
+                action.reverse_pause_ms = 0
+                self.action, self.next_stage = action, "SPUR_IN"
+            else:
+                self._begin(action, "SPUR_IN")
             return None
         else:
             action = core._Turnaround(now)
-        # The source turnaround turns LEFT in a westbound spur. Reflect it for
-        # eastbound spurs, preserving its contact-count, time and reverse logic.
-        self._begin(self._reflect(action, self.spur_side == "RIGHT"), "SPUR_EXIT")
+            if reversing:
+                action.pause_ms = 0
+                action.reverse_started = now
+                mirrored = self.spur_side == "RIGHT" and self.upper
+                self.action, self.next_stage = self._reflect(action, mirrored), "SPUR_EXIT"
+                return None
+        # Keep the left search when A lower finishes scanning an empty rack.
+        mirrored = self.spur_side == "RIGHT" and (take or self.upper)
+        self._begin(self._reflect(action, mirrored), "SPUR_EXIT")
         return None
 
     def _follow(self, pattern, now):
         # Preserve front-sensor ramp/fade and recovery; use the profile's explicit
         # provisional ramp duty where the vehicle may still be on the slope.
-        if self.upper and self.stage in ("BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR",
+        if self.upper and self.stage in ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR",
                                         "COUNT_FIRST", "COUNT_DOWN_ROWS", "TO_BOX_EDGE",
                                         "BOX_RETURN_CLEAR", "TO_RAMP_BASE"):
             base = self.profile["ramp_duty"]
@@ -266,12 +276,10 @@ class RouteController(lower.CompetitionController):
                                  (self.stage, self.slots[self.bay - 1]))
             self.steer = max(self.steer - core.STEER_STEP,
                              min(self.steer + core.STEER_STEP, 0))
-            if self.last_front_side and self.stage not in (
-                    "DEPART", "TO_FIRST_CORNER", "TO_HOME_CORNER", "TO_OUTER_CORNER", "SPUR_EXIT"):
-                if self.last_front_side == "LEFT":
-                    self.drive.write(core.RECOVER_INNER_DUTY, core.RIGHT_FOLLOW_DUTY)
-                else:
-                    self.drive.write(core.FOLLOW_DUTY, core.RECOVER_INNER_DUTY)
+            if (self.last_front_side and not self._spur_entry_guard_active(now)
+                    and self.stage not in ("DEPART", "TO_FIRST_CORNER", "TO_HOME_CORNER",
+                                           "TO_OUTER_CORNER", "SPUR_EXIT", "AU1_LOCK")):
+                self._recover_line()
             else:
                 self.drive.write(core.FOLLOW_DUTY + self.steer, core.RIGHT_FOLLOW_DUTY - self.steer)
         return None
@@ -285,32 +293,39 @@ class RouteController(lower.CompetitionController):
         if self.stage == "READY":
             return self.stop("Explicit start required; stopped")
         now = self.clock.now_ms()
-        delta = self.clock.diff_ms(now, self.previous_now)
-        self.previous_now = now
         if self.action is not None:
             result = self.action.step(self.drive, self.clock, now, pattern, self.output)
             if result == "DONE":
-                confirmed_entry = getattr(self.action, "confirmed_entry", False)
                 self.action = None
                 if self.next_bay is not None:
                     self.bay = self.next_bay
                     self.next_bay = None
+                au_exit_done = (self.stage == "SPUR_IN" and self.next_stage in
+                                ("TO_BOX_EDGE", "COUNT_DOWN_ROWS") and self.pickup_commanded)
                 self._stage(self.next_stage, now)
-                if self.stage == "SPUR_IN":
-                    self.spur_entry_confirmed = confirmed_entry or pattern[:2] == (1, 1)
                 if self.stage == "DEPART":
                     self.departure_started = now
-                if self.stage == "SPUR_EXIT" and self.pickup_commanded:
+                if au_exit_done or (self.stage == "SPUR_EXIT" and self.pickup_commanded):
                     core._tilt(self.gripper, "tilt_carry")
                 if self.stage == "TO_HOME_CORNER":
                     self.dropoff_commanded = self.pickup_commanded
                 self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
+                if self.stage == "SPUR_IN":
+                    self.stage_started = self.clock.now_ms()
             elif result is not None:
                 return self.stop(result)
             return None
         if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
             return self.stop(self.stage + " stage timed out; stopped")
         fl, fr, left, right = pattern
+        if self.stage == "AU1_LOCK":
+            if self.clock.diff_ms(now, self.stage_started) < AU1_LOCK_MS:
+                self.start_clear_samples = (self.start_clear_samples + 1
+                                            if (fl or fr) and not (left or right) else 0)
+                return self._follow(pattern, now)
+            clear_before_unlock = self.start_clear_samples >= core.SIDE_CONFIRMATIONS
+            self._stage("COUNT_FIRST", now)
+            self.branch.armed = clear_before_unlock
         if self.stage in ("BOX_DEPART", "BOX_EXIT_CLEAR", "BOX_RETURN_CLEAR"):
             self.start_clear_samples = self.start_clear_samples + 1 if not (left or right) else 0
             if self.start_clear_samples >= core.SIDE_CONFIRMATIONS:
@@ -383,7 +398,7 @@ class RouteController(lower.CompetitionController):
                         self._begin(self._pivot(side, now, bay=next_stage == "SPUR_IN"), next_stage)
                         return None
         elif self.stage == "SPUR_IN":
-            ended = self._observe_spur_end(pattern, delta)
+            ended = self._observe_spur_end(pattern, now)
             if ended is not None:
                 if ended:
                     return self._at_spur_end(now)
@@ -404,11 +419,12 @@ class RouteController(lower.CompetitionController):
             if self.clock.diff_ms(now, self.stage_started) < core.DROPOFF_FORWARD_MS:
                 self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
             else:
-                factory = lambda started: core._BayExit("Dropoff", started,
-                                                       pause_ms=core.DROPOFF_EXIT_PAUSE_MS)
+                # The unloading spurs face opposite ways on the two aisles.
+                side = "RIGHT" if self.rack == "A" else "LEFT"
+                factory = lambda started: lower._DropoffExit(side, started)
                 action = (core._GripThenMove(self.gripper, "OPEN", factory, now)
                           if self.pickup_commanded else factory(now))
-                self._begin(self._reflect(action, self.rack == "A"), "TO_HOME_CORNER")
+                self._begin(action, "TO_HOME_CORNER")
             return None
         elif self.stage == "TO_FINISH":
             if not self.finish_seen:
@@ -423,23 +439,31 @@ class RouteController(lower.CompetitionController):
         return self._follow(pattern, now)
 
 
-def run_route(controller_factory, pins, drive, clock, gripper, output=print, **options):
+def run_route(controller_factory, pins, drive, clock, gripper, output=print,
+              trace_interval_ms=0, **options):
     controller = controller_factory(drive, clock, gripper, output, **options)
     try:
         result = controller.start(tuple(pin.value() for pin in pins))
         output("Competition route | " + COMMON_REVISION + " | " + controller.profile["name"] + " | FL/FR/SL/SR")
         previous = None
+        logged_at = clock.now_ms()
         while result is None:
-            pattern = tuple(pin.value() for pin in pins)
+            pattern = core.read_drive_pattern(pins, drive)
             result = controller.step(pattern)
             feedback = (pattern, controller.stage,
                         controller.action.label if controller.action is not None else "FOLLOW",
-                        controller.reverse_drive.last)
-            if feedback != previous:
-                output("FL/FR/SL/SR=%s | %s | %s | Left=%+.3f Right=%+.3f" %
+                        getattr(drive, "wheel_duties", controller.reverse_drive.last))
+            now = clock.now_ms()
+            phase_changed = previous is None or feedback[1:3] != previous[1:3]
+            sample_due = (clock.diff_ms(now, logged_at) >= trace_interval_ms
+                          if trace_interval_ms else feedback != previous)
+            if phase_changed or sample_due or result is not None:
+                prefix = "%d ms | " % now if trace_interval_ms else ""
+                output(prefix + "FL/FR/SL/SR=%s | %s | %s | Left=%+.3f Right=%+.3f" %
                        ("".join(map(str, pattern)), feedback[1], feedback[2],
                         feedback[3][0], feedback[3][1]))
                 previous = feedback
+                logged_at = now
             if result is None:
                 clock.sleep_ms(core.POLL_MS)
         return result

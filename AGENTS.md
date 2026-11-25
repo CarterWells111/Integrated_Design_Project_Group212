@@ -22,6 +22,8 @@
 
 ## Verification and records
 
+- After validating Competition runtime changes, upload the current mission to the connected Pico, verify the installed files and confirm the GP22 standby prompt. The operator starts vehicle tests by pressing the button.
+- If a Competition upload needs more flash, the operator authorizes removing the oldest on-board Competition recovery copies as needed. Verify every file against its local backup before removing a copy.
 - Run `python -m unittest discover -s tests -v` and `python -m tools.simulate` after changes to the framework.
 - Add focused checks for changed mission behaviour and fault/stop paths. Do not claim simulation establishes physical or firmware compatibility.
 - Record the result and next steps in `docs/STATUS.md`; leave hardware checkboxes unchecked until physical evidence exists.

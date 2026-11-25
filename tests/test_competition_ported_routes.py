@@ -73,10 +73,50 @@ class PortedRoutesTests(unittest.TestCase):
                     self.assertEqual(node.module, "machine")
             module = bundle(route)
             self.assertEqual(module.START_PATTERN, (1, 1, 1, 1))
-            self.assertIs(module.ENTRY_CONTROLLER, module.CompetitionController)
+            if route == "a_upper":
+                self.assertIs(module.ENTRY_CONTROLLER, module.UpperAHallTest)
+            else:
+                self.assertIs(module.ENTRY_CONTROLLER, module.CompetitionController)
             self.assertIn(module.PROFILE["destination"], module.ROUTE_LABEL)
 
-    def test_full_short_spur_routes_pickup_unload_and_home_modular_and_bundled(self):
+    def test_upper_bundle_hall_pickups_and_empty_rack_match_joint_route(self):
+        from test_polarity_competition import loading_and_home, polarity_rig
+
+        au = bundle("a_upper")
+        for bay, polarity in ((2, "S"), (6, "N"), (None, None)):
+            runs = []
+            for standalone in (False, True):
+                rig = polarity_rig(1, bay, polarity)
+                if standalone:
+                    class ADC:
+                        def read_u16(self):
+                            volts = 1.9
+                            if rig.controller.stage != "READY" and rig.controller.bay == bay:
+                                volts = 2.2 if polarity == "N" else 1.6
+                            return int(65535 * volts / 3.3)
+
+                    rig.controller = au.ENTRY_CONTROLLER(rig, rig, rig, rig.messages.append,
+                                                         hall=au.HallSensor(ADC()))
+                    rig.controller.start((1, 1, 1, 1))
+
+                    def line_end():
+                        rig.follow_spur()
+                        rig.feed("0000", core.MARKER_CONFIRMATIONS)
+                        rig.until(lambda: not isinstance(rig.controller.action, au._HallApproach),
+                                  bits="0000")
+                    rig.line_end = line_end
+                else:
+                    rig.controller.start_from_ramp((1, 1, 1, 1))
+                self.assertEqual(rig.controller.stage, "AU1_LOCK")
+                rig.until(lambda: rig.controller.stage == "COUNT_FIRST")
+                for n in range(1, (bay or 6) + 1):
+                    rig.visit(n, take=(n == bay))
+                self.assertEqual(rig.controller.pickup_commanded, bay is not None)
+                self.assertIn("route test complete", loading_and_home(rig))
+                runs.append((rig.commands, rig.servo, rig.controller.destination))
+            self.assertEqual(runs[0], runs[1])
+
+    def test_full_spur_routes_pickup_unload_and_home_modular_and_bundled(self):
         for route, modular in ENTRIES:
             for bundled in (False, True):
                 for wrapped in (False, True):
@@ -86,16 +126,16 @@ class PortedRoutesTests(unittest.TestCase):
                         c = rig.controller
                         for bay in range(1, 7):
                             self.assertEqual(c.bay, bay)
-                            rig.feed("1100")
+                            rig.feed("0011", core.MARKER_CONFIRMATIONS)
+                            self.assertIsNone(c.action)
+                            rig.follow_spur()
                             rig.feed("1000")
-                            self.assertLess(c.spur_on_line_ms, core.PICKUP_SPUR_MIN_MS)
                             rig.feed("0000", core.MARKER_CONFIRMATIONS)
                             self.assertEqual(rig.command, (0, 0))
                             if bay < 6:
                                 action = c.action
-                                self.assertEqual(action.reverse_ms,
-                                                 2800 if route == "b_lower" and bay == 5 else 2700)
-                                self.assertEqual(action.forward_ms, 1200 + (bay - 1) * 100)
+                                self.assertEqual(action.reverse_ms, 1800)
+                                self.assertEqual(action.forward_ms, 800)
                                 self.assertEqual(action.first_side, route_common.opposite(c.spur_side))
                                 self.assertEqual(action.second_side, c.spur_side)
                                 self.assertFalse(action.require_reverse_pair)
@@ -106,16 +146,19 @@ class PortedRoutesTests(unittest.TestCase):
                                 rig.feed("0000")
                                 self.assertEqual([event[1] for event in rig.servo], ["CLOSE"])
                                 self.assertEqual(rig.command, (0, 0))
-                        rig.turnaround()
-                        rig.feed("1111", 5)
-                        self.assertIsNone(c.action)
-                        rig.feed("1100", 3)
-                        rig.feed("1110")
-                        self.assertIsNone(c.action)
-                        rig.feed("1101")
-                        self.assertEqual(c.action.side, route_common.opposite(c.spur_side))
-                        target = "COUNT_DOWN_ROWS" if c.upper else "COUNT_LOADING"
-                        rig.pivot_to(target)
+                        if route == "a_upper":
+                            rig.upper_a_exit()
+                        else:
+                            rig.turnaround()
+                            rig.feed("1111", 5)
+                            self.assertIsNone(c.action)
+                            rig.feed("1100", 3)
+                            rig.feed("1110")
+                            self.assertIsNone(c.action)
+                            rig.feed("1101")
+                            self.assertEqual(c.action.side, route_common.opposite(c.spur_side))
+                            target = "COUNT_DOWN_ROWS" if c.upper else "COUNT_LOADING"
+                            rig.pivot_to(target)
                         self.assertIn("route test complete", rig.loading_and_home())
                         self.assertEqual(rig.command, (0, 0))
                         self.assertTrue(c.route_complete)
@@ -123,23 +166,23 @@ class PortedRoutesTests(unittest.TestCase):
                         self.assertEqual([event[1] for event in rig.servo], ["CLOSE", "UP", "DOWN", "OPEN"])
                         self.assertEqual([event[2] for event in rig.servo], [6, 6, 6, 6])
 
-    def test_reverse_correction_is_physical_and_first_pivot_uses_profile_direction(self):
+    def test_straight_reverse_and_first_pivot_use_profile_direction(self):
         for unused, entry in ENTRIES:
             rig = RouteRig(entry)
             self.enter_first_spur(rig)
             rig.line_end()
             action = rig.controller.action
             rig.feed("0100", core.PIVOT_STOP_MS // core.POLL_MS + 4)
-            self.assertTrue(all(value < 0 for value in rig.command))
-            self.assertLess(abs(rig.command[0]), abs(rig.command[1]))
+            self.assertEqual(rig.command, (-0.60, -0.60))
             rig.until(lambda: action.phase == "FIRST_PIVOT", "0100")
             rig.feed("0011", core.PIVOT_STOP_MS // core.POLL_MS + 2)
-            expected = ((-core.PIVOT_DUTY, core.PIVOT_DUTY) if action.first_side == "LEFT"
-                        else (core.PIVOT_DUTY, -core.PIVOT_DUTY))
+            expected = (-0.55, 0.55) if action.first_side == "LEFT" else (0.55, -0.55)
             self.assertEqual(rig.command, expected)
 
     def test_pickup_turn_uses_profile_count_ignores_sides_and_mirrors_power(self):
         for unused, entry in ENTRIES:
+            if entry is a_upper_test:
+                continue
             rig = RouteRig(entry, test_pickup_bay=1)
             target = 3 if entry is b_lower_test else 4
             self.assertEqual(rig.controller.pickup_turn_contacts, target)
@@ -153,15 +196,17 @@ class PortedRoutesTests(unittest.TestCase):
                 rig.feed("1111", route_common.lower.AL_PICKUP_TURN_CONFIRMATIONS)
                 if contact < target:
                     self.assertNotEqual(rig.controller.stage, "SPUR_EXIT")
-                    expected = ((core.PIVOT_DUTY, -core.PIVOT_DUTY)
+                    expected = ((0.55, -0.55)
                                 if rig.controller.spur_side == "RIGHT" else
-                                (-core.PIVOT_DUTY, core.PIVOT_DUTY))
+                                (-0.55, 0.55))
                     self.assertEqual(rig.command, expected)
             self.assertEqual(rig.controller.stage, "SPUR_EXIT")
             self.assertTrue(all(value > 0 for value in rig.command))
 
     def test_pickup_turn_missing_profile_target_faults_and_stop_is_latched(self):
         for unused, entry in ENTRIES:
+            if entry is a_upper_test:
+                continue
             rig = RouteRig(entry, test_pickup_bay=1)
             self.enter_first_spur(rig)
             rig.line_end()
@@ -177,6 +222,7 @@ class PortedRoutesTests(unittest.TestCase):
         for unused, entry in ENTRIES:
             rig = RouteRig(entry)
             self.enter_first_spur(rig)
+            rig.follow_spur()
             rig.feed("0011", core.MARKER_CONFIRMATIONS - 1)
             self.assertIsNone(rig.controller.action)
             rig.feed("1011")
@@ -195,7 +241,7 @@ sys.modules['machine'] = BlockMachine('machine')
 sys.path[:] = [value for value in sys.path if value and 'idp-group12' not in value]
 for path in sys.argv[1:]:
     namespace = runpy.run_path(path)
-    assert namespace['START_GRIPPER_OPEN_DEG'] == 175
+    assert namespace['START_GRIPPER_OPEN_DEG'] == 180
     assert namespace['SENSOR_GPIOS'] == (20, 19, 21, 18)
     assert namespace['AL_PICKUP_TURN_CONTACTS'] == 4
 print('All route bundle imports safe')
