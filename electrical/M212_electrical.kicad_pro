@@ -1,0 +1,16 @@
+{
+  "meta": {
+    "filename": "M212_electrical.kicad_pro",
+    "version": 3
+  },
+  "sheets": [
+    [
+      "b6581b39-7bef-52a9-8e01-056cfd3e01c3",
+      "Root"
+    ],
+    [
+      "aacef443-b1bc-5a30-aa61-b256284b374f",
+      "Sensor inputs"
+    ]
+  ]
+}
