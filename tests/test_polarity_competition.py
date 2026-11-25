@@ -37,6 +37,13 @@ def polarity_rig(index, bay, polarity, free=None):
     route = pc.polarity_route(pc.ROUTE_BASES[index])
     rig.controller = route(rig, rig, rig, rig.messages.append,
                            hall=BayHall(rig, bay, polarity), free=rig.free)
+    line_end = rig.line_end
+
+    def line_end_then_hall():
+        # The bay end now drives in, reads and backs up before the original decision.
+        line_end()
+        rig.until(lambda: not isinstance(rig.controller.action, pc._HallApproach), bits="0000")
+    rig.line_end = line_end_then_hall
     return rig
 
 
@@ -184,6 +191,80 @@ class PolarityRouteTests(unittest.TestCase):
                 self.assertEqual(c.stage, "TO_OUTER_CORNER")
                 self.assertIn("route test complete", finish_from_outer_corner(rig))
                 self.assertEqual([e[1] for e in rig.servo], ["CLOSE", "UP", "DOWN", "OPEN"])
+
+
+class HallApproachTests(unittest.TestCase):
+    def test_bay_end_drives_in_reads_then_backs_up_the_same_time(self):
+        rig = polarity_rig(2, 1, "S")
+        c = rig.controller
+        begin(rig)
+        for unused in range(3):
+            rig.row(c.spur_side)
+        rig.pivot_to("SPUR_IN")
+        rig.feed("1100", 100)
+        rig.feed("0000", core.MARKER_CONFIRMATIONS)
+        self.assertIsInstance(c.action, pc._HallApproach)
+        start = len(rig.commands)
+        rig.until(lambda: not isinstance(c.action, pc._HallApproach), bits="0000")
+        moves = [cmd[1:] for cmd in rig.commands[start:]]
+        forward = sum(1 for m in moves if m == (core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY))
+        back = sum(1 for m in moves if m == (-core.FOLLOW_DUTY, -core.RIGHT_FOLLOW_DUTY))
+        self.assertEqual(forward, back)
+        self.assertGreaterEqual(forward, pc.HALL_APPROACH_MS // core.POLL_MS - 1)
+        self.assertIn("SOUTH", " ".join(rig.messages))
+        self.assertTrue(c.pickup_commanded)
+
+
+class DropoffExitTests(unittest.TestCase):
+    def test_exit_pivot_keeps_turning_after_finding_the_main_line(self):
+        rig = polarity_rig(0, 2, "N")
+        c = rig.controller
+        begin(rig)
+        rig.visit(1)
+        rig.visit(2, take=True)
+        for unused in range(c._loading_branch_target()):
+            rig.row(route_common.opposite(c.spur_side))
+        rig.pivot_to("LOADING_FORWARD")
+        rig.until(lambda: c.action is not None)
+        self.assertIsInstance(c.action, pc._ExtraTurn)
+        rig.until(lambda: "REVERSE" in c.action.label)
+        rig.feed("0011", core.MARKER_CONFIRMATIONS)
+        # Drive the pivot like RouteRig.pivot_to: axle drive, dark sweep, then the line.
+        rig.feed("1100", (core.AXLE_ALIGN_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
+        rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
+        rig.until(lambda: c.action.done_at is not None, bits="1100", limit=50)
+        found = len(rig.commands)
+        rig.until(lambda: c.stage == "TO_HOME_CORNER" and c.action is None, bits="1100", limit=50)
+        extra = [cmd[1:] for cmd in rig.commands[found:] if cmd[1] * cmd[2] < 0]
+        self.assertGreaterEqual(len(extra), pc.DROPOFF_EXIT_EXTRA_MS // core.POLL_MS - 1)
+        self.assertEqual(len(set(extra)), 1)  # Same pivot direction throughout.
+
+
+class RampDutyTests(unittest.TestCase):
+    def test_upper_racks_use_the_polarity_ramp_duty(self):
+        for index, upper in ((0, False), (1, True), (2, False), (3, True)):
+            rig = polarity_rig(index, 1, "N")
+            if upper:
+                self.assertEqual(rig.controller.profile["ramp_duty"], pc.POLARITY_RAMP_DUTY)
+
+
+class UpperPivotDutyTests(unittest.TestCase):
+    def test_upper_pivots_use_stronger_duty_and_restore_default(self):
+        default = core.PIVOT_DUTY
+        rig = polarity_rig(1, 1, "N")
+        c = rig.controller
+        rig.begin()
+        rig.row(c.spur_side)
+        rig.feed("1100", (core.AXLE_ALIGN_MS + core.PIVOT_STOP_MS) // core.POLL_MS + 1)
+        pivots = [cmd[1:] for cmd in rig.commands if cmd[1] * cmd[2] < 0]
+        self.assertTrue(pivots)
+        self.assertTrue(all(abs(l) == pc.POLARITY_UPPER_PIVOT_DUTY for l, r in pivots))
+        self.assertEqual(core.PIVOT_DUTY, default)
+        lower = polarity_rig(0, 1, "N")
+        begin(lower)
+        lower_pivots = [cmd[1:] for cmd in lower.commands if cmd[1] * cmd[2] < 0]
+        self.assertTrue(lower_pivots)
+        self.assertTrue(all(abs(l) == default for l, r in lower_pivots))
 
 
 class PolarityMissionTests(unittest.TestCase):

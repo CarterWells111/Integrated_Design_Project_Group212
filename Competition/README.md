@@ -57,7 +57,8 @@ only a planning layer; every manoeuvre is the existing route code.
   start (keep boxes away from the sensor); a rise of 0.1 V or more is north, a fall
   of 0.1 V or more is south (`HALL_THRESHOLD_V`).
 - Racks run in the usual order (A lower, A upper, B lower, B upper). At each bay end
-  the sensor is read; the robot picks up at the first magnet and skips empty bays.
+  the robot drives 0.2 s further in (`HALL_APPROACH_MS`), reads the sensor, backs up the
+  same 0.2 s, then picks up at the first magnet or moves on to the next bay.
 - North goes to a free Loading 1/2 (left), south to a free Loading 3/4 (right).
   A rack's usual loading area is used if it is on that side and free.
 - Upper racks turn towards the polarity side at the ramp base (existing outer-aisle
@@ -65,6 +66,18 @@ only a planning layer; every manoeuvre is the existing route code.
   along the bottom line through home, and enters the other aisle with the existing
   outer-corner and loading stages.
 - Between rounds the home reset turns from the side the round actually finished on.
+- The gripper opens to 175 degrees (`POLARITY_GRIPPER_OPEN_DEG`), as in the routes; 170 and 173 were too wide.
+- After a dropoff, the pivot back onto the main line keeps turning 150 ms after finding
+  it (`DROPOFF_EXIT_EXTRA_MS`); it stopped short on 25 November.
+- The 180-degree turns get 12 s (`POLARITY_TURN_180_TIMEOUT_MS`) instead of 8 s; with a
+  box the pickup turn timed out partway round on 25 November.
+- Upper racks climb the ramp at 0.80 (`POLARITY_RAMP_DUTY`); 0.60 stalled at the foot.
+- Upper-rack pivots use 0.65 (`POLARITY_UPPER_PIVOT_DUTY`); 0.50 stalled turning into A1U.
+- After an upper-rack pickup, the pivot out of the bay turns 150 ms past the line
+  (`UPPER_PICKUP_EXIT_EXTRA_MS`); it stopped short on 25 November.
+- `button_main()` runs the mission from the GP22 button (pin 29 to GND pin 28): press and
+  release to start from `1111`, press to stop, press again to start a new run. A
+  one-line `main.py` calling `polarity_competition.button_main()` runs it at power-on.
 - A lower runs through the shared `RouteController` here, not its own validated
   controller; this has not yet been run on the vehicle.
 

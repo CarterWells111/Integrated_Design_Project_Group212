@@ -30,8 +30,28 @@ HALL_GPIO = 26
 HALL_THRESHOLD_V = 0.10
 HALL_SAMPLES = 16
 HALL_VREF = 3.3
+# The sensor only sees a box within a few cm (25 Nov). At each bay end, drive this
+# much further in, stop and read, then back up the same amount before carrying on.
+HALL_APPROACH_MS = 200
+HALL_SETTLE_MS = 100
 # North -> left side (A aisle), south -> right side (B aisle).
 POLARITY_SIDE = {"N": "A", "S": "B"}
+# Gripper open angle for this mission: 5 degrees wider than the routes' 175 (smaller = wider).
+POLARITY_GRIPPER_OPEN_DEG = 175  # 25 Nov: 170 and 173 were too wide
+# The pivot back onto the main line after a dropoff stopped short (25 Nov): keep
+# turning this long after it finds the line.
+DROPOFF_EXIT_EXTRA_MS = 150
+# Turning 180 with a box can be slow: 25 Nov run timed out partway round at 8 s.
+POLARITY_TURN_180_TIMEOUT_MS = 12000
+# Upper racks: 0.60 stalled at the foot of the ramp (25 Nov). Must stay <= 1 - ONE_SIDE_STEER.
+POLARITY_RAMP_DUTY = 0.80
+# Upper racks: the pivot into A1U at 0.50 stalled partway (25 Nov). Lower racks keep
+# the tuned core.PIVOT_DUTY.
+POLARITY_UPPER_PIVOT_DUTY = 0.65
+# Upper racks: the pivot out of the bay after a pickup stopped short (25 Nov).
+UPPER_PICKUP_EXIT_EXTRA_MS = 150
+# Start/stop push button: GP22 (pin 29) to GND (pin 28), active low.
+BUTTON_GPIO = 22
 SIDE_LOADINGS = {"A": ("Loading 1", "Loading 2"), "B": ("Loading 3", "Loading 4")}
 
 
@@ -68,6 +88,86 @@ class HallSensor:
         return None, volts
 
 
+class _HallApproach:
+    """Forward a little past the line end, read the Hall sensor, back up again."""
+
+    def __init__(self, controller, now):
+        self.controller = controller
+        self.started = now
+        self.phase = "FORWARD"
+        self.label = "HALL APPROACH"
+
+    def step(self, drive, clock, now, pattern, output):
+        elapsed = clock.diff_ms(now, self.started)
+        if self.phase == "FORWARD":
+            if elapsed < HALL_APPROACH_MS:
+                drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
+                return None
+            self.phase, self.started, self.label = "SETTLE", now, "HALL READ"
+            drive.stop()
+            return None
+        if self.phase == "SETTLE":
+            drive.stop()
+            if elapsed < HALL_SETTLE_MS:
+                return None
+            self.controller.hall_reading = self.controller.hall.classify()
+            self.phase, self.started, self.label = "BACK", now, "HALL BACK"
+            return None
+        if elapsed < HALL_APPROACH_MS:
+            drive.write(-core.FOLLOW_DUTY, -core.RIGHT_FOLLOW_DUTY)
+            return None
+        drive.stop()
+        # Hand over to the original bay-end decision (pick up or next bay).
+        self.controller.action = None
+        return common.RouteController._at_spur_end(self.controller, now)
+
+
+class _RecordingDrive:
+    """Pass commands through, remembering the last pivot (wheels opposite)."""
+
+    def __init__(self, drive):
+        self.drive = drive
+        self.last_pivot = None
+
+    def write(self, left, right):
+        if left * right < 0:
+            self.last_pivot = (left, right)
+        self.drive.write(left, right)
+
+    def stop(self):
+        self.drive.stop()
+
+    def __getattr__(self, name):
+        return getattr(self.drive, name)
+
+
+class _ExtraTurn:
+    """Run an action ending in a pivot, then keep pivoting the same way for extra_ms."""
+
+    def __init__(self, action, extra_ms):
+        self.action = action
+        self.extra_ms = extra_ms
+        self.done_at = None
+        self.recorder = None
+
+    @property
+    def label(self):
+        return self.action.label + (" EXTRA" if self.done_at is not None else "")
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.recorder is None or self.recorder.drive is not drive:
+            self.recorder = _RecordingDrive(drive)
+        if self.done_at is None:
+            result = self.action.step(self.recorder, clock, now, pattern, output)
+            if result != "DONE" or self.extra_ms <= 0 or self.recorder.last_pivot is None:
+                return result
+            self.done_at = now
+        if clock.diff_ms(now, self.done_at) >= self.extra_ms:
+            return "DONE"
+        drive.write(*self.recorder.last_pivot)
+        return None
+
+
 def _side_geometry(side):
     """Aisle attributes the existing controller uses after pickup."""
     inward = "RIGHT" if side == "A" else "LEFT"
@@ -84,13 +184,27 @@ class PolarityMixin:
         self.polarity = None
         self.delivery_side = None
         self.cross = False
+        self.hall_reading = None
 
     def _set_side(self, side):
         for name, value in _side_geometry(side).items():
             setattr(self, name, value)
 
+    def _begin(self, action, next_stage):
+        if self.stage == "LOADING_FORWARD" and next_stage == "TO_HOME_CORNER":
+            action = _ExtraTurn(action, DROPOFF_EXIT_EXTRA_MS)
+        elif (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
+              and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
+            action = _ExtraTurn(action, UPPER_PICKUP_EXIT_EXTRA_MS)
+        common.RouteController._begin(self, action, next_stage)
+
+    def _at_spur_end(self, now):
+        self.hall_reading = None
+        self._begin(_HallApproach(self, now), self.stage)
+        return None
+
     def _detect(self, name):
-        polarity, volts = self.hall.classify()
+        polarity, volts = self.hall_reading or self.hall.classify()
         self.output("%s Hall %.3f V (baseline %.3f V): %s" % (
             name, volts, self.hall.baseline,
             {"N": "NORTH", "S": "SOUTH"}.get(polarity, "no magnet")))
@@ -132,6 +246,18 @@ class PolarityMixin:
             self.stage = "TO_CROSS_CORNER"
 
     def _step(self, pattern):
+        if not self.upper:
+            return self._step_route(pattern)
+        # Pivots read core.PIVOT_DUTY each tick; use the stronger upper value while
+        # this upper-rack controller steps, then restore the tuned default.
+        saved = core.PIVOT_DUTY
+        core.PIVOT_DUTY = POLARITY_UPPER_PIVOT_DUTY
+        try:
+            return self._step_route(pattern)
+        finally:
+            core.PIVOT_DUTY = saved
+
+    def _step_route(self, pattern):
         if (self.stage != "TO_CROSS_CORNER" or self.action is not None
                 or self.terminal is not None or len(pattern) != 4
                 or any(type(v) is not int or v not in (0, 1) for v in pattern)):
@@ -176,6 +302,10 @@ def polarity_route(base):
             self._polarity_init(hall, free)
             base.__init__(self, drive, clock, gripper, output,
                           test_pickup_bay=None, detector=self._detect)
+            if self.upper:
+                if not 0 < POLARITY_RAMP_DUTY <= 1 - core.ONE_SIDE_STEER:
+                    raise ValueError("Ramp duty must leave room for steering corrections")
+                self.profile["ramp_duty"] = POLARITY_RAMP_DUTY
     return PolarityRoute
 
 
@@ -194,6 +324,8 @@ class PolarityMission(mission_module.CompetitionMission):
             from machine import ADC, Pin
             hall = HallSensor(ADC(Pin(HALL_GPIO)))
         self.hall = hall
+        gripper.open_deg = POLARITY_GRIPPER_OPEN_DEG
+        core.TURN_180_TIMEOUT_MS = POLARITY_TURN_180_TIMEOUT_MS  # This mission's run only.
         self.free = {side: list(names) for side, names in SIDE_LOADINGS.items()}
         self.profile = {"name": "Polarity competition: 4 racks, N left / S right"}
 
@@ -214,6 +346,7 @@ class PolarityMission(mission_module.CompetitionMission):
         return None if result is None else self.stop("Round start failed: " + str(result))
 
     def start(self, pattern):
+        self.gripper.open()  # Re-open at this mission's wider angle.
         baseline = self.hall.calibrate()
         self.output("Hall baseline %.3f V (keep boxes away from the sensor at start)" % baseline)
         return mission_module.CompetitionMission.start(self, pattern)
@@ -230,7 +363,57 @@ class PolarityMission(mission_module.CompetitionMission):
 
 
 def board_main():
+    """Console start (as the other Competition entries)."""
     common.board_main(PolarityMission, "Polarity competition: 4 racks, N left / S right")
+
+
+def button_main():
+    """Button start/stop: press and release GP22 to start; press again to stop."""
+    from machine import Pin, PWM
+    core.GRIPPER_OPEN_DEG = POLARITY_GRIPPER_OPEN_DEG
+    button = Pin(BUTTON_GPIO, Pin.IN, Pin.PULL_UP)
+
+    class ButtonStop(Exception):
+        pass
+
+    class StopClock(core.SystemClock):
+        def sleep_ms(self, duration):
+            if not button.value():
+                raise ButtonStop()
+            core.time.sleep_ms(duration)
+
+    def wait_release():
+        while not button.value():
+            core.time.sleep_ms(10)
+        core.time.sleep_ms(50)
+
+    pins = tuple(Pin(gpio, Pin.IN) for gpio in core.SENSOR_GPIOS)
+    left_dir, left_pwm, unused = core.DRIVE_MOTORS[0]
+    drive = core.build_drive(Pin, PWM, motor_config=(
+        (left_dir, left_pwm, core.POWERED_LEFT_FORWARD_SIGN), core.DRIVE_MOTORS[1]))
+    gripper = core.ServoGripper(Pin, PWM, core.GRIPPER_OPEN_DEG, core.GRIPPER_CLOSED_DEG,
+                               tilt_gpio=core.TILT_GPIO)
+    try:
+        while True:
+            print("Press the button to start (face the ramp, all four sensors HIGH)")
+            while button.value():
+                core.time.sleep_ms(10)
+            wait_release()  # Start on release so the start press is not a stop press.
+            if tuple(pin.value() for pin in pins) != (1, 1, 1, 1):
+                print("Not started: face the ramp with all four sensors HIGH")
+                continue
+            try:
+                clock = StopClock()
+                core.open_gripper_before_route(gripper, drive, clock)
+                print(common.run_route(PolarityMission, pins, drive, clock, gripper))
+            except ButtonStop:
+                drive.stop()
+                print("Stopped by button")
+                wait_release()
+    except KeyboardInterrupt:
+        print("Stopped")
+    finally:
+        drive.stop()
 
 
 if __name__ == "__main__":
@@ -238,4 +421,4 @@ if __name__ == "__main__":
     _package = globals().get("__package__")
     _shared = (_package + "." if _package else "") + "first_competition"
     sys.modules.setdefault(_shared, mission_module)
-    board_main()
+    button_main()
