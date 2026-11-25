@@ -27,9 +27,9 @@ class RouteRig(Rig):
             if c.stage != "COUNT_FIRST" or c.branch.count:
                 raise AssertionError("Box edge was not excluded from upper rack count")
         else:
-            self.feed("1111", 60)
+            self.feed("1111", 60 + route_common.lower.START_FORWARD_MS // core.POLL_MS)
             self.feed("0000", 20)
-            self.feed("1110", 3)  # Right start pivot: both fronts and left side.
+            self.feed("1100", 3)  # Mirrored AL startup accepts the front pair alone.
             self.feed("1100", 5)
             self.feed("1111", 5)
             self.feed("1100", 5)
@@ -45,15 +45,22 @@ class RouteRig(Rig):
 
     def visit(self, bay, take=False):
         c = self.controller
-        first = (1 if c.upper else 3) if bay == 1 else 1
-        for unused in range(first):
-            self.row(c.spur_side)
-        self.pivot_to("SPUR_IN")
+        if bay == 1:
+            for unused in range(1 if c.upper else 3):
+                self.row(c.spur_side)
+            self.pivot_to("SPUR_IN")
+        elif c.stage != "SPUR_IN" or c.bay != bay:
+            raise AssertionError("Direct connector did not reach the next bay")
         self.line_end()
+        if not take and bay < 6:
+            self.next_bay()
+            return
         self.turnaround()
+        if c.pickup_commanded:
+            self.feed("1100")
         self.feed("1111")
         expected = (("COUNT_DOWN_ROWS" if bay > 1 else "TO_BOX_EDGE") if c.upper else "COUNT_LOADING")
-        self.pivot_to(expected if take or bay == 6 else "COUNT_NEXT")
+        self.pivot_to(expected)
 
     def descend(self):
         c = self.controller
@@ -78,7 +85,7 @@ class RouteRig(Rig):
             target = field_map.first_branch(c.outer_aisle, c.destination)
             side = c.outer_inward
         else:
-            target = field_map.return_branches(c.outer_aisle, c.slots[c.bay - 1], c.destination)
+            target = c._loading_branch_target()
             side = route_common.opposite(c.spur_side)
         for unused in range(target):
             self.row(side)
@@ -99,6 +106,22 @@ class RouteRig(Rig):
 
 
 class AdditionalRoutesTests(unittest.TestCase):
+    def test_upper_departure_consumes_staggered_first_flashes_without_counting_a_row(self):
+        for entry in (a_upper_test, b_upper_test):
+            for first, second in (("1110", "1101"), ("1101", "1110")):
+                rig = RouteRig(entry)
+                rig.controller.start((1, 1, 1, 1))
+                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                rig.feed(first)
+                rig.feed("1100", core.SIDE_CONFIRMATIONS + 10)
+                self.assertEqual(rig.controller.stage, "BOX_EXIT_CROSS")
+                rig.feed(second)
+                self.assertEqual(rig.controller.stage, "BOX_EXIT_CLEAR")
+                self.assertIsNone(rig.controller.action)
+                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                self.assertEqual(rig.controller.stage, "COUNT_FIRST")
+                self.assertEqual(rig.controller.branch.count, 0)
+
     def test_all_three_complete_six_bays_grip_release_and_return(self):
         for entry in ENTRIES:
             with self.subTest(entry=entry.PROFILE["name"]):
@@ -198,7 +221,7 @@ class AdditionalRoutesTests(unittest.TestCase):
         self.assertIn("B6L exit: RIGHT towards Loading 3", rig.messages)
         self.assertIn("route test complete", rig.loading_and_home())
         counted = [m for m in rig.messages if m.endswith("COUNT_LOADING")]
-        self.assertEqual(len(counted), 7)
+        self.assertEqual(len(counted), 6)
         self.assertIn("Pivoting RIGHT into Loading 3", rig.messages)
 
     def test_lower_loading_count_does_not_accept_a_bilateral_marker(self):
@@ -210,15 +233,17 @@ class AdditionalRoutesTests(unittest.TestCase):
             self.assertEqual(rig.controller.branch.count, 0)
             self.assertIsNone(rig.controller.action)
 
-    def test_lower_b_start_pivots_right_and_requires_fronts_plus_left(self):
+    def test_lower_b_start_has_mirrored_approach_and_front_only_right_pivot(self):
         rig = RouteRig(b_lower_test)
         rig.controller.start((1, 1, 1, 1))
-        rig.feed("1111", 60)
+        rig.feed("1111", route_common.lower.START_FORWARD_MS // core.POLL_MS - 1)
+        self.assertEqual(rig.command, (core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY))
+        rig.feed("1111", 61)
         self.assertEqual(rig.command, (core.PIVOT_DUTY, -core.PIVOT_DUTY))
         rig.feed("0000", 20)
-        rig.feed("1101", 5)
+        rig.feed("1000", 5)
         self.assertEqual(rig.controller.stage, "START_ALIGN")
-        rig.feed("1110", 3)
+        rig.feed("1100", 3)
         self.assertEqual(rig.controller.stage, "DEPART")
 
     def test_all_profiles_stop_when_pivot_never_reacquires_line(self):

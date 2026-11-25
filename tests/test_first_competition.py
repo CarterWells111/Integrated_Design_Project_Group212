@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from Competition import first_competition as core
+from Competition import a_lower_test as al_route
 from test_competition import Rig
 from test_competition_routes import RouteRig
 
@@ -32,7 +33,7 @@ class MissionRig(RouteRig):
         c = self.controller
         if self.mission.round_index in (0, 2):
             first_a = self.mission.round_index == 0
-            self.feed("1111", 60)
+            self.feed("1111", 60 + al_route.START_FORWARD_MS // core.POLL_MS)
             self.feed("0000", 20)
             self.feed("1101" if first_a else "1110", 3)
             self.feed("1100", 5)
@@ -102,6 +103,9 @@ class FirstCompetitionTests(unittest.TestCase):
                 self.assertIsNone(result)
                 rig.reset_to_next()
         self.assertEqual(visited, ["A6L", "A6U", "B6L", "B6U"])
+        self.assertEqual(sum(message.startswith("Direct bay link:") for message in rig.messages), 20)
+        self.assertEqual(sum("Loading bay: backed up, turning 180 degrees" in message
+                             for message in rig.messages), 4)
         self.assertEqual(result, "All four Competition routes complete; stopped")
         self.assertEqual(rig.mission.state, "DONE")
         self.assertEqual(rig.command, (0, 0))
