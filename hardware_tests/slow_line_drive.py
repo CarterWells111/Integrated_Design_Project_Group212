@@ -1,48 +1,94 @@
-"""Continuous low-duty line following using the four confirmed digital sensors."""
+"""Continuous low-duty line following using the four confirmed digital sensors.
+
+Route, with every turn a pivot in place:
+start box -> pivot left at the first corner -> count left branches, pivot left into
+loading bay LOADING_BAY -> drive to the line end -> back up LOADING_REVERSE_MS, pivot
+180 degrees -> follow the bay line back, pivot right at the main line -> count right branches, pivot right into dropoff bay DROPOFF_BAY -> forward
+DROPOFF_FORWARD_MS -> reverse to the main line, pivot left -> pivot right at the
+home corner -> stop at the start box marker.
+
+The side sensors sit SIDE_SENSOR_TO_AXLE_CM ahead of the wheel axle, so each pivot
+first drives forward AXLE_ALIGN_MS to bring the axle (the pivot point) onto the line.
+"""
 
 # Front-left, front-right, side-left, side-right.
 SENSOR_GPIOS = (20, 19, 21, 18)
 # Left motor forward sign observed on the assembled vehicle.
 POWERED_LEFT_FORWARD_SIGN = 1
+POWERED_ROUTE_REVISION = "pivot-route-v19"
+
+# Loading bays are numbered 1-6 from the dropoff end of the main line.
+LOADING_BAY = 3
+# Dropoff bay 1 is the green bay nearer the start corner, 2 the one nearer the loading bays.
+DROPOFF_BAY = 2
+
 FOLLOW_DUTY = 0.60
 RIGHT_FOLLOW_DUTY = 0.60
-TURN_OUTER_DUTY = 0.429
-FINAL_RIGHT_OUTER_DUTY = 0.484
-TURN_INNER_DUTY = 0.154
-PICKUP_UTURN_DUTY = 0.38
-UNLOAD_PIVOT_DUTY = 0.39
-UNLOAD_UTURN_DUTY = 0.3645
-CORNER_APPROACH_LIMIT_MS = 5000
-STEER_HISTORY_SAMPLES = 5
-STEER_PER_SAMPLE = 0.02
+# Steering: with only one front sensor on the line, ramp firmly toward it by
+# STEER_RAMP per reading up to ONE_SIDE_STEER. With both on, fade the correction by
+# STEER_STEP per reading so the robot carries past the line edge toward the centre.
+ONE_SIDE_STEER = 0.12
+STEER_RAMP = 0.04
 STEER_STEP = 0.03
-UNLOAD_SIDE_STEER_MULTIPLIER = 5
 POLL_MS = 10
 START_SIDE_IGNORE_MS = 3000
 SIDE_CONFIRMATIONS = 5
-PICKUP_BRANCH = 5
-POWERED_ROUTE_REVISION = "pickup-left-sweep-v17"
-PICKUP_LINE_CONFIRMATIONS = 5
-RETURN_BRANCH = 2
-UNLOAD_APPROACH_MS = 500
-UNLOAD_SPEED_SCALE = 0.75
-UNLOAD_STOP_MS = 150
-RETURN_RIGHT_CONFIRMATIONS = 3
 MARKER_CONFIRMATIONS = 3
-# Minimum drive times before line reacquisition can confirm a turn.
-TURN_90_MIN_MS = 1800
-PICKUP_TURN_MIN_MS = 2000
-# Calibrate the pickup half-turn time at PICKUP_UTURN_DUTY on the chassis.
-PICKUP_UTURN_MIN_MS = 2000
-PICKUP_UTURN_TIMEOUT_MS = 5000
-UNLOAD_UTURN_MIN_MS = 3600
+LINE_LOST_LIMIT_MS = 5000
+# Away from the corners, if both fronts lose the line, arc back toward the side the line
+# was last seen on by slowing that side's wheel to this duty.
+RECOVER_INNER_DUTY = 0.25
+# Before each pivot, drive forward so the axle reaches the line the side sensors saw.
+SIDE_SENSOR_TO_AXLE_CM = 8
+# Placeholder until measured: straight-line speed at FOLLOW_DUTY.
+FOLLOW_SPEED_CM_PER_S = 20
+AXLE_ALIGN_MS = int(1000 * SIDE_SENSOR_TO_AXLE_CM / FOLLOW_SPEED_CM_PER_S)
+# Pivots: pause, then spin in place until both front sensors are on a line. The leading
+# front sensor lights first; stopping there left the robot on the line edge and it lost
+# the line (17 Nov run 2). The fronts must first leave any line they start on, and
+# readings before PIVOT_MIN_MS are ignored as noise (a 90-degree pivot takes ~0.5 s).
+PIVOT_DUTY = 0.50
+PIVOT_STOP_MS = 150
+PIVOT_MIN_MS = 300
+PIVOT_CONFIRMATIONS = 1
+# A fast sweep can pass the both-fronts moment between readings, so each front sensor
+# lighting within this window of the other also counts as both on the line.
+PIVOT_PAIR_WINDOW_MS = 100
+# Both fronts dark this long ends a line contact (and leaving the starting line).
+PIVOT_DARK_MS = 100
+PIVOT_TIMEOUT_MS = 5000
+# Bay exits: reverse straight; each wheel stops once its side sensor is on the main line.
+REVERSE_DUTY = 0.50
+REVERSE_TIMEOUT_MS = 4000
+DROPOFF_FORWARD_MS = 1000
+# The loading bay line end only counts after this long ON the bay line (time spent off
+# it recovering does not count), so slipping off just after the pivot is recovered
+# instead of taken as the line end (17 Nov runs 5 and 9). Placeholder.
+PICKUP_SPUR_MIN_MS = 800
+# Reversing does not track straight, so the loading bay is left by backing up briefly
+# and turning 180 degrees instead of reversing to the main line.
+LOADING_REVERSE_MS = 800
+# Driving back out of the loading bay the robot can meet the main line at an angle, so
+# each side sensor lighting within this window of the other means the main line.
+MAIN_LINE_PAIR_WINDOW_MS = 300
+# The 180-degree turn stops on its second line: the fronts touch the neighbouring bay
+# line once or twice depending on position (17 Nov runs 11 and 12), so contacts starting
+# within TURN_180_MERGE_MS of the previous one ending count as the same line. A time
+# minimum failed because the turn speed varied between runs (17 Nov runs 8-10).
+TURN_180_LINE = 2
+TURN_180_MERGE_MS = 400
+# The 180-degree turn can be slow (17 Nov run 12 reached 180 just after 5 s).
+TURN_180_TIMEOUT_MS = 8000
 
 
-def _drive_turn(drive, side, *, outer_duty=TURN_OUTER_DUTY):
-    if side == "LEFT":
-        drive.write(TURN_INNER_DUTY, outer_duty)
-    else:
-        drive.write(outer_duty, TURN_INNER_DUTY)
+def pickup_branches():
+    """Left branches up to the loading bay: both dropoff spurs, then the loading bays."""
+    return 2 + LOADING_BAY
+
+
+def dropoff_branches():
+    """Right branches from the loading bay back to the dropoff bay."""
+    return (LOADING_BAY - 1) + (3 - DROPOFF_BAY)
 
 
 class _DualSideMarker:
@@ -67,72 +113,226 @@ class _DualSideMarker:
         return self.high_samples == MARKER_CONFIRMATIONS
 
 
+class _Pivot:
+    """Drive the axle onto the line, then spin in place to the line_number-th line.
+
+    Each time a front sensor lights after both fronts were dark for PIVOT_DARK_MS is one
+    line contact. The pivot ends on contact line_number once both fronts have lit
+    within PIVOT_PAIR_WINDOW_MS of each other during it.
+    """
+
+    def __init__(self, side, now, axle_ms=AXLE_ALIGN_MS, line_number=1, merge_ms=0,
+                 timeout_ms=PIVOT_TIMEOUT_MS):
+        self.side = side
+        self.axle_ms = axle_ms
+        self.line_number = line_number
+        self.merge_ms = merge_ms
+        self.timeout_ms = timeout_ms
+        self.gap_started = None
+        self.label = "PIVOT " + side
+        self.started = now
+        self.departed = False
+        self.dark_since = None
+        self.in_contact = False
+        self.contacts = 0
+        self.samples = 0
+        self.left_seen = None
+        self.right_seen = None
+
+    def step(self, drive, clock, now, pattern, output):
+        """Drive one tick. Return "DONE", an error message, or None while running."""
+        front_left, front_right = pattern[0], pattern[1]
+        elapsed = clock.diff_ms(now, self.started)
+        if elapsed < self.axle_ms:
+            drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+            return None
+        elapsed -= self.axle_ms
+        if elapsed < PIVOT_STOP_MS:
+            drive.stop()
+            return None
+        if elapsed >= PIVOT_STOP_MS + self.timeout_ms:
+            return "Pivot %s timed out without finding the line; stopped" % self.side
+        ready = False
+        if not (front_left or front_right):
+            if self.dark_since is None:
+                self.dark_since = now
+            if clock.diff_ms(now, self.dark_since) >= PIVOT_DARK_MS:
+                # Clear of the line it starts on, or of the last line contact.
+                if self.in_contact:
+                    self.gap_started = self.dark_since
+                self.departed = True
+                self.in_contact = False
+        else:
+            self.dark_since = None
+            if self.departed and not self.in_contact:
+                self.in_contact = True
+                self.left_seen = None
+                self.right_seen = None
+                gap = (clock.diff_ms(now, self.gap_started)
+                       if self.gap_started is not None else None)
+                # Contacts inside the noise guard are tracked but not counted.
+                if elapsed < PIVOT_STOP_MS + PIVOT_MIN_MS:
+                    pass
+                elif self.contacts and gap is not None and gap <= self.merge_ms:
+                    output("Pivot %s: line contact at %d ms, %d ms gap: same line %d/%d" % (
+                        self.side, elapsed, gap, self.contacts, self.line_number))
+                else:
+                    self.contacts += 1
+                    output("Pivot %s: line contact %d/%d at %d ms%s" % (
+                        self.side, self.contacts, self.line_number, elapsed,
+                        "" if gap is None else ", %d ms gap" % gap))
+            if self.in_contact and self.contacts >= self.line_number:
+                if front_left:
+                    self.left_seen = now
+                if front_right:
+                    self.right_seen = now
+                ready = (self.left_seen is not None and self.right_seen is not None
+                         and abs(clock.diff_ms(self.left_seen, self.right_seen))
+                         <= PIVOT_PAIR_WINDOW_MS)
+        self.samples = self.samples + 1 if ready else 0
+        if self.samples >= PIVOT_CONFIRMATIONS:
+            return "DONE"
+        if ready:
+            # Stop while confirming so the line is not swept past.
+            drive.stop()
+        elif self.side == "LEFT":
+            drive.write(-PIVOT_DUTY, PIVOT_DUTY)
+        else:
+            drive.write(PIVOT_DUTY, -PIVOT_DUTY)
+        return None
+
+
+class _Turnaround:
+    """Back up briefly from the loading bay line end, then pivot left 180 degrees."""
+
+    def __init__(self, now):
+        self.label = "BACK UP"
+        self.started = now
+        self.pivot = None
+
+    def step(self, drive, clock, now, pattern, output):
+        """Drive one tick. Return "DONE", an error message, or None while running."""
+        if self.pivot is not None:
+            return self.pivot.step(drive, clock, now, pattern, output)
+        elapsed = clock.diff_ms(now, self.started)
+        if elapsed < PIVOT_STOP_MS:
+            drive.stop()
+        elif elapsed < PIVOT_STOP_MS + LOADING_REVERSE_MS:
+            drive.write(-REVERSE_DUTY, -REVERSE_DUTY)
+        else:
+            drive.stop()
+            # The fronts are back on the bay line, so they must leave it before lines
+            # are counted: the neighbouring bay line, then the own bay line at 180.
+            self.pivot = _Pivot("LEFT", now, axle_ms=0, line_number=TURN_180_LINE,
+                                merge_ms=TURN_180_MERGE_MS, timeout_ms=TURN_180_TIMEOUT_MS)
+            self.label = "TURN 180"
+            output("Loading bay: backed up, turning 180 degrees")
+        return None
+
+
+class _BayExit:
+    """Reverse out of a bay spur, square up on the main line, then pivot left onto it."""
+
+    def __init__(self, bay, now):
+        self.bay = bay
+        self.label = "REVERSE"
+        self.started = now
+        self.left_samples = 0
+        self.right_samples = 0
+        self.left_done = False
+        self.right_done = False
+        self.pivot = None
+
+    def step(self, drive, clock, now, pattern, output):
+        """Drive one tick. Return "DONE", an error message, or None while running."""
+        if self.pivot is not None:
+            return self.pivot.step(drive, clock, now, pattern, output)
+        left, right = pattern[2], pattern[3]
+        elapsed = clock.diff_ms(now, self.started)
+        if elapsed < PIVOT_STOP_MS:
+            drive.stop()
+            return None
+        if elapsed >= PIVOT_STOP_MS + REVERSE_TIMEOUT_MS:
+            return "%s bay reverse timed out before both side sensors lit; stopped" % self.bay
+        self.left_samples = self.left_samples + 1 if left else 0
+        self.right_samples = self.right_samples + 1 if right else 0
+        self.left_done = self.left_done or self.left_samples >= MARKER_CONFIRMATIONS
+        self.right_done = self.right_done or self.right_samples >= MARKER_CONFIRMATIONS
+        if self.left_done and self.right_done:
+            drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+            self.pivot = _Pivot("LEFT", now)
+            self.label = "PIVOT LEFT"
+            output("%s bay: side sensors on main line, pivoting left" % self.bay)
+        else:
+            drive.write(0 if self.left_done else -REVERSE_DUTY,
+                        0 if self.right_done else -REVERSE_DUTY)
+        return None
+
+
+# Message printed when the manoeuvre leading into each stage finishes.
+_STAGE_MESSAGES = {
+    "COUNT_PICKUP": "First corner pivot done: counting pickup branches",
+    "PICKUP_SPUR": "Loading bay pivot done: driving to the line end",
+    "PICKUP_EXIT": "Loading bay turn done: driving back to the main line",
+    "COUNT_DROPOFF": "Main line pivot done: counting right branches to dropoff",
+    "DROPOFF_FORWARD": "Dropoff pivot done: driving forward",
+    "TO_HOME_CORNER": "Dropoff exit done: driving to the home corner",
+    "TO_FINISH": "Home corner pivot done: driving to start area",
+}
+
+
 def run_slow_line(pins, drive, clock, output=print, *, start_on_return=False):
-    """Follow straights and unambiguous corners until stopped or timed out."""
+    """Follow the route until the start box is reached, an error occurs or it is stopped.
+
+    start_on_return starts on the main line just past the loading bay, facing the
+    dropoff bays, as after the loading bay exit.
+    """
     try:
         drive.stop()
         initial = tuple(pin.value() for pin in pins)
-        output("Powered line drive | %s | %s" % (POWERED_ROUTE_REVISION,
-                                               "unload and return" if start_on_return else "full route"))
+        output("Powered line drive | %s | %s | loading bay %d, dropoff bay %d" % (
+            POWERED_ROUTE_REVISION, "dropoff and return" if start_on_return else "full route",
+            LOADING_BAY, DROPOFF_BAY))
         output("Start sensors FL/FR/SL/SR=%s" % "".join(map(str, initial)))
         if initial[:2] != (1, 1):
             return "Place both front sensors on the line and restart"
         if not start_on_return and initial != (1, 1, 0, 0):
             return "At the start, place only the two front sensors on the line"
+        stage = "COUNT_DROPOFF" if start_on_return else "TO_FIRST_CORNER"
+        action = None
+        next_stage = None
+        forward_started = None
         last_feedback = None
         steer = 0
-        return_corner_samples = 0
-        steer_history = []
-        candidate = None
-        side_samples = 0
-        approach_started = None
-        turning = None
-        turn_started = None
-        departed_line = False
-        centered_samples = 0
-        counting_branches = False
+        lost_since = None
+        last_front_side = None
+        corner_side = None
+        corner_samples = 0
         branch_count = 0
         branch_armed = False
-        branch_side = None
         branch_samples = 0
         clear_samples = 0
-        pickup_aligned = False
-        pickup_line_samples = 0
-        pickup_front_pair_seen = False
-        pickup_uturn_started = None
-        pickup_left_phase = "WAIT LEFT HIGH"
-        pickup_left_samples = 0
-        pickup_alignment_samples = 0
-        returning_from_pickup = False
-        returning = start_on_return
-        return_corner_complete = start_on_return
-        unload_approach_started = None
-        unload_stopped_at = None
-        unload_exit_samples = 0
-        return_branch_count = 0
-        return_branch_samples = 0
-        return_clear_samples = 0
-        return_branch_armed = False
-        return_branch_aligned = False
+        end_samples = 0
+        exit_left_seen = None
+        exit_right_seen = None
+        spur_on_line_ms = 0
+        previous_now = None
         side_marker = _DualSideMarker()
+        finish_marker_seen = False
+        finish_samples = 0
         departure_started_at = None if start_on_return else clock.now_ms()
         start_marker_passed = start_on_return
         start_marker_seen = False
         start_clear_samples = 0
-        finish_marker_seen = False
-        finish_samples = 0
-        return_uturn = False
-        unload_entered = False
-        unload_side_steering = False
-        home_stage = None
-        pickup_end_samples = 0
 
         while True:
             now = clock.now_ms()
             pattern = tuple(pin.value() for pin in pins)
             front_left, front_right, left, right = pattern
-            ignore_start_sides = (departure_started_at is not None
-                                  and clock.diff_ms(now, departure_started_at) < START_SIDE_IGNORE_MS)
+            mode = stage
+            if stage == "PICKUP_SPUR" and action is None and (front_left or front_right):
+                spur_on_line_ms += clock.diff_ms(now, previous_now)
+            previous_now = now
             if not start_marker_passed:
                 # Track marker clearance even while its side readings cannot affect driving.
                 if left and right:
@@ -140,358 +340,149 @@ def run_slow_line(pins, drive, clock, output=print, *, start_on_return=False):
                 if start_marker_seen:
                     start_clear_samples = start_clear_samples + 1 if not (left or right) else 0
                     start_marker_passed = start_clear_samples >= MARKER_CONFIRMATIONS
-            if return_uturn or pickup_uturn_started is not None:
-                if pickup_uturn_started is None:
-                    pickup_uturn_started = now
-                mode = "RETURN U-TURN" if return_uturn else "PICKUP U-TURN"
-                minimum_ms = UNLOAD_UTURN_MIN_MS if return_uturn else PICKUP_UTURN_MIN_MS
-                elapsed_ms = clock.diff_ms(now, pickup_uturn_started)
-                if not return_uturn and elapsed_ms >= PICKUP_UTURN_TIMEOUT_MS:
-                    return "Pickup U-turn timed out (%s); stopped" % pickup_left_phase
-                turn_can_align = elapsed_ms >= minimum_ms
-                front_pair_ready = turn_can_align and front_left and front_right
-                if return_uturn:
-                    exit_ready = front_pair_ready
-                else:
-                    # Observe the left sensor's complete sweep before checking the fronts.
-                    if pickup_left_phase != "WAIT FRONT PAIR":
-                        front_pair_ready = False
-                        expect_left_high = pickup_left_phase == "WAIT LEFT HIGH"
-                        matching = bool(left) == expect_left_high
-                        pickup_left_samples = pickup_left_samples + 1 if matching else 0
-                        if pickup_left_samples >= MARKER_CONFIRMATIONS:
-                            pickup_left_samples = 0
-                            if expect_left_high:
-                                pickup_left_phase = "WAIT LEFT LOW"
-                                output("Pickup U-turn left sensor lit: continuing to turn")
-                            else:
-                                pickup_left_phase = "WAIT FRONT PAIR"
-                                output("Pickup U-turn left sensor cleared: checking front pair")
-                    pickup_alignment_samples = pickup_alignment_samples + 1 if front_pair_ready else 0
-                    exit_ready = pickup_alignment_samples >= SIDE_CONFIRMATIONS
-                    mode += " | " + pickup_left_phase
-                if not turn_can_align:
-                    mode += " | MIN TURN"
-                if exit_ready:
-                    if return_uturn:
-                        home_stage = "AT_CROSSING_APPROACH" if pattern == (1, 1, 0, 0) else "TO_CROSSING"
-                        crossing_line_samples = 0
-                        crossing_marker_samples = 0
-                        return_branch_aligned = False
-                        unload_side_steering = False
-                        steer_history.clear()
-                        steer = 0
-                        return_uturn = False
-                        message = "Return U-turn aligned: driving to crossing"
-                    else:
-                        returning_from_pickup = True
-                        message = "Pickup U-turn aligned after %d ms: following pickup exit" % (
-                            clock.diff_ms(now, pickup_uturn_started))
-                    pickup_uturn_started = None
-                    pickup_aligned = False
-                    returning = True
-                    mode = "RETURN STRAIGHT"
-                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
-                    output(message)
-                elif front_pair_ready and not return_uturn:
-                    # Stop turning while confirming the return line so it is not swept past.
-                    drive.stop()
-                    mode += " | HOLD ALIGNMENT"
-                else:
-                    duty = UNLOAD_UTURN_DUTY if return_uturn else PICKUP_UTURN_DUTY
-                    drive.write(-duty, duty)
-                feedback = (pattern, mode)
-                if feedback != last_feedback:
-                    output("FL/FR/SL/SR=%s | %s" % ("".join(map(str, pattern)), mode))
-                    last_feedback = feedback
-                clock.sleep_ms(POLL_MS)
-                continue
-            if (home_stage is None and return_corner_complete
-                    and return_branch_count < RETURN_BRANCH and turning is None):
-                if not right:
-                    return_clear_samples = min(return_clear_samples + 1, SIDE_CONFIRMATIONS)
-                    return_branch_armed |= return_clear_samples == SIDE_CONFIRMATIONS
-                    return_branch_samples = 0
-                else:
-                    return_clear_samples = 0
-                    if return_branch_armed:
-                        return_branch_samples += 1
-                        if return_branch_samples == RETURN_RIGHT_CONFIRMATIONS:
-                            return_branch_count += 1
-                            return_branch_armed = False
-                            output("Return right branch %d/%d" % (return_branch_count, RETURN_BRANCH))
-                            if return_branch_count == RETURN_BRANCH:
-                                unload_approach_started = now
-            if (unload_approach_started is not None
-                    and clock.diff_ms(now, unload_approach_started) >= UNLOAD_APPROACH_MS):
-                drive.stop()
-                unload_approach_started = None
-                unload_stopped_at = now
-                output("Stopped before unloading right turn")
-                clock.sleep_ms(POLL_MS)
-                continue
-            if unload_stopped_at is not None:
-                if clock.diff_ms(now, unload_stopped_at) < UNLOAD_STOP_MS:
-                    drive.stop()
-                    clock.sleep_ms(POLL_MS)
-                    continue
-                unload_stopped_at = None
-                turning = "RIGHT"
-                turn_started = now
-                departed_line = not (front_left and front_right)
-                drive.write(UNLOAD_PIVOT_DUTY, -UNLOAD_PIVOT_DUTY)
-                output("Turning RIGHT in place into unloading branch")
-                clock.sleep_ms(POLL_MS)
-                continue
-            if return_branch_aligned:
-                if not unload_side_steering and sum(pattern) >= 3:
-                    unload_side_steering = True
-                    steer_history.clear()
+
+            main_line_reached = False
+            if stage == "PICKUP_EXIT" and action is None:
+                if left:
+                    exit_left_seen = now
+                if right:
+                    exit_right_seen = now
+                main_line_reached = (
+                    exit_left_seen is not None and exit_right_seen is not None
+                    and abs(clock.diff_ms(exit_left_seen, exit_right_seen)) <= MAIN_LINE_PAIR_WINDOW_MS)
+            if action is not None:
+                mode = stage + " | " + action.label
+                result = action.step(drive, clock, now, pattern, output)
+                if result == "DONE":
+                    action = None
+                    stage = next_stage
                     steer = 0
-                if not unload_entered and pattern == (1, 1, 1, 1):
-                    unload_entered = True
-                    output("All sensors high: entered unloading area")
-                if unload_entered and pattern == (0, 0, 0, 0):
-                    drive.stop()
-                    return_uturn = True
-                    departed_line = True
-                    output("All sensors low: starting unloading U-turn")
-                    clock.sleep_ms(POLL_MS)
-                    continue
-            if home_stage == "TO_CROSSING":
-                crossing_line_samples = (crossing_line_samples + 1
-                                         if pattern == (1, 1, 0, 0) else 0)
-                if crossing_line_samples >= MARKER_CONFIRMATIONS:
-                    home_stage = "AT_CROSSING_APPROACH"
-            elif home_stage == "AT_CROSSING_APPROACH":
-                crossing_marker_samples = crossing_marker_samples + 1 if left and right else 0
-                if crossing_marker_samples >= MARKER_CONFIRMATIONS:
-                    home_stage = "TURN_AT_CROSSING"
-                    turning = "RIGHT"
-                    turn_started = now
-                    departed_line = not (front_left or front_right)
-                    _drive_turn(drive, turning)
-                    output("Turning RIGHT at return crossing")
-                    clock.sleep_ms(POLL_MS)
-                    continue
-            elif home_stage == "TO_FINISH":
-                if not finish_marker_seen:
-                    finish_marker_seen = side_marker.observe(left and right)
-                elif pattern == (1, 1, 0, 1):
-                    finish_samples += 1
-                    if finish_samples >= MARKER_CONFIRMATIONS:
-                        return "Start area marker detected; stopped"
-                else:
-                    finish_samples = 0
-            if counting_branches and turning is None:
-                side = ("LEFT" if left else "RIGHT") if left != right else None
-                if not (left or right):
-                    clear_samples = min(clear_samples + 1, SIDE_CONFIRMATIONS)
-                    if clear_samples == SIDE_CONFIRMATIONS:
-                        branch_armed = True
-                else:
-                    clear_samples = 0
-                if branch_armed and side:
-                    branch_samples = branch_samples + 1 if side == branch_side else 1
-                    if branch_samples >= SIDE_CONFIRMATIONS:
-                        branch_count += 1
-                        branch_armed = False
-                        if branch_count == PICKUP_BRANCH:
-                            turning = "LEFT"
-                            turn_started = now
-                            departed_line = False
-                            centered_samples = 0
-                            drive.write(0, TURN_OUTER_DUTY)
-                        output("Branch %d/%d (%s)" % (branch_count, PICKUP_BRANCH, side))
-                        if turning:
-                            output("Turning LEFT into pickup branch")
-                            clock.sleep_ms(POLL_MS)
-                            continue
-                else:
+                    lost_since = None
+                    last_front_side = None
+                    exit_left_seen = None
+                    exit_right_seen = None
+                    spur_on_line_ms = 0
+                    branch_count = 0
+                    branch_armed = False
                     branch_samples = 0
-                branch_side = side
-            if turning is not None and not returning and branch_count == PICKUP_BRANCH:
-                # The fronts can leave the old line at different times. Neighboring
-                # lines can light both fronts briefly or while a side is still on white.
-                departed_line |= not (front_left and front_right)
-                if (clock.diff_ms(now, turn_started) >= PICKUP_TURN_MIN_MS
-                        and departed_line and (front_left or front_right) and not (left or right)):
-                    pickup_line_samples += 1
-                    pickup_front_pair_seen |= bool(front_left and front_right)
-                else:
-                    pickup_line_samples = 0
-                    pickup_front_pair_seen = False
-                if pickup_line_samples >= PICKUP_LINE_CONFIRMATIONS and pickup_front_pair_seen:
-                    counting_branches = False
-                    pickup_aligned = True
-                    turning = None
-                    output("Pickup branch aligned: driving to the line end")
-                else:
-                    drive.write(0, TURN_OUTER_DUTY)
-                    feedback = (pattern, "PICKUP LEFT")
-                    if feedback != last_feedback:
-                        output("FL/FR/SL/SR=%s | PICKUP LEFT" % "".join(map(str, pattern)))
-                        last_feedback = feedback
-                    clock.sleep_ms(POLL_MS)
-                    continue
-            if pickup_aligned and not any(pattern):
-                steer_history.clear()
-                steer = 0
-                pickup_end_samples += 1
-                if pickup_end_samples == MARKER_CONFIRMATIONS:
-                    pickup_uturn_started = now
-                    drive.write(-PICKUP_UTURN_DUTY, PICKUP_UTURN_DUTY)
-                    output("Pickup line ended: starting U-turn")
-                    output("FL/FR/SL/SR=%s | PICKUP U-TURN | L=%+.3f R=%+.3f" %
-                           ("".join(map(str, pattern)), -PICKUP_UTURN_DUTY, PICKUP_UTURN_DUTY))
+                    clear_samples = 0
+                    end_samples = 0
+                    side_marker = _DualSideMarker()
+                    forward_started = now
+                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+                    output(_STAGE_MESSAGES[stage])
+                elif result is not None:
+                    return result
+            elif stage == "DROPOFF_FORWARD":
+                if clock.diff_ms(now, forward_started) < DROPOFF_FORWARD_MS:
+                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
                 else:
                     drive.stop()
-                clock.sleep_ms(POLL_MS)
-                continue
-            if turning is not None:
-                steer_history = []
-                steer = 0
-                mode = turning
-                turn_elapsed = clock.diff_ms(now, turn_started)
-                if not (front_left or front_right):
-                    departed_line = True
-                # A counted branch can trigger while both front sensors are still on the old line.
-                return_exit_ready = returning and (not return_corner_complete or departed_line)
-                outbound_exit_ready = not returning and departed_line
-                turn_can_align = turn_elapsed >= TURN_90_MIN_MS
-                unloading_turn = returning and home_stage is None and return_branch_count == RETURN_BRANCH
-                hold_unload_alignment = False
-                if unloading_turn:
-                    if not (front_left and front_right):
-                        departed_line = True
-                    hold_unload_alignment = turn_can_align and departed_line and front_left and front_right
-                    unload_exit_samples = unload_exit_samples + 1 if hold_unload_alignment else 0
-                    turn_complete = unload_exit_samples >= MARKER_CONFIRMATIONS
-                else:
-                    turn_complete = turn_can_align and front_left and front_right and (
-                        return_exit_ready or outbound_exit_ready)
-                if turn_complete:
-                    if returning:
-                        scale = UNLOAD_SPEED_SCALE if unloading_turn else 1
-                        drive.write(FOLLOW_DUTY * scale, RIGHT_FOLLOW_DUTY * scale)
-                        approach_started = None
-                    else:
-                        drive.stop()
-                    centered_samples += 1
-                    if returning or centered_samples >= 2:
-                        if returning:
-                            if home_stage == "TURN_AT_CROSSING":
-                                home_stage = "TO_FIRST_CORNER"
-                                output("Return crossing aligned: driving to first corner")
-                            elif home_stage == "TURN_AT_FIRST_CORNER":
-                                home_stage = "TO_FINISH"
-                                side_marker = _DualSideMarker()
-                                output("First corner aligned: driving to start area")
-                            elif return_branch_count == RETURN_BRANCH:
-                                return_branch_aligned = True
-                                approach_started = None
-                                output("Return branch aligned: driving to unloading area")
-                            else:
-                                return_corner_complete = True
-                                returning_from_pickup = False
-                                output("Return right turn complete: counting right branches")
-                        else:
-                            counting_branches = True
-                            output("First turn complete: counting pickup branches")
-                        turning = None
-                else:
-                    centered_samples = 0
-                    if hold_unload_alignment:
-                        drive.stop()
-                        mode += " | HOLD ALIGNMENT"
-                    elif unloading_turn:
-                        drive.write(UNLOAD_PIVOT_DUTY, -UNLOAD_PIVOT_DUTY)
-                    elif home_stage == "TURN_AT_FIRST_CORNER":
-                        _drive_turn(drive, turning, outer_duty=FINAL_RIGHT_OUTER_DUTY)
-                    else:
-                        _drive_turn(drive, turning)
-            elif (unload_approach_started is None and not return_branch_aligned
-                  and not (front_left or front_right)):
-                steer_history = []
-                if pickup_aligned:
-                    pickup_end_samples = 0
-                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
-                    clock.sleep_ms(POLL_MS)
-                    continue
-                mode = "SEEK SIDE LINE"
+                    action, next_stage = _BayExit("Dropoff", now), "TO_HOME_CORNER"
+                    output("Dropoff forward done: reversing to the main line")
+            elif (stage == "PICKUP_SPUR" and not any(pattern)
+                  and spur_on_line_ms >= PICKUP_SPUR_MIN_MS):
+                drive.stop()
+                end_samples += 1
+                if end_samples >= MARKER_CONFIRMATIONS:
+                    action, next_stage = _Turnaround(now), "PICKUP_EXIT"
+                    output("Loading bay line ended: backing up")
+            elif main_line_reached:
+                # Leaving the loading bay: both side sensors have crossed the main line.
+                mode = stage + " | MAIN LINE"
+                drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+                action, next_stage = _Pivot("RIGHT", now), "COUNT_DROPOFF"
+                output("Main line reached: pivoting RIGHT toward dropoff")
+            elif not (front_left or front_right):
+                # Front sensors off the line: look for a corner, or arc back to the line.
+                mode = stage + " | SEEK"
+                end_samples = 0
                 steer = max(steer - STEER_STEP, min(steer + STEER_STEP, 0))
-                if approach_started is None:
-                    approach_started = now
-                    output("Front sensor off line: approaching corner")
-                if clock.diff_ms(now, approach_started) >= CORNER_APPROACH_LIMIT_MS:
-                    return "Corner approach timed out without a confirmed side line"
-                side = ("LEFT" if left else "RIGHT") if left != right else None
-                if ignore_start_sides or not start_marker_passed:
-                    side = None
-                side_samples = (side_samples + 1 if side == candidate else 1) if side else 0
-                candidate = side
-                at_first_corner = home_stage == "TO_FIRST_CORNER" and right
-                at_pickup_exit = returning and not return_corner_complete and (left or right)
-                return_corner_samples = return_corner_samples + 1 if at_first_corner or at_pickup_exit else 0
-                if at_first_corner and return_corner_samples >= MARKER_CONFIRMATIONS:
-                    home_stage = "TURN_AT_FIRST_CORNER"
-                    turning = "RIGHT"
-                    turn_started = now
-                    departed_line = True
-                    _drive_turn(drive, turning, outer_duty=FINAL_RIGHT_OUTER_DUTY)
-                    output("Turning RIGHT at the first corner")
-                elif at_pickup_exit and return_corner_samples >= MARKER_CONFIRMATIONS:
-                    turning = "RIGHT"
-                    turn_started = now
-                    _drive_turn(drive, turning)
-                    output("Turning RIGHT toward start")
-                elif not returning and not counting_branches and side_samples >= SIDE_CONFIRMATIONS:
-                    turning = side
-                    turn_started = now
-                    departed_line = False
-                    centered_samples = 0
-                    candidate = None
-                    side_samples = 0
-                    approach_started = None
-                    _drive_turn(drive, turning)
-                    output("Turning " + turning)
+                if lost_since is None:
+                    lost_since = now
+                    output("Front sensors off line")
+                if clock.diff_ms(now, lost_since) >= LINE_LOST_LIMIT_MS:
+                    return "Front sensors off the line for too long; stopped"
+                side = None
+                if stage == "TO_FIRST_CORNER":
+                    ignore_start_sides = (clock.diff_ms(now, departure_started_at)
+                                          < START_SIDE_IGNORE_MS)
+                    if start_marker_passed and not ignore_start_sides and left != right:
+                        side = "LEFT" if left else "RIGHT"
+                    needed = SIDE_CONFIRMATIONS
+                elif stage == "TO_HOME_CORNER" and right:
+                    side = "RIGHT"
+                    needed = MARKER_CONFIRMATIONS
+                corner_samples = (corner_samples + 1 if side == corner_side else 1) if side else 0
+                corner_side = side
+                if side and corner_samples >= needed:
+                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
+                    action = _Pivot(side, now)
+                    next_stage = "COUNT_PICKUP" if stage == "TO_FIRST_CORNER" else "TO_FINISH"
+                    output("Corner: pivoting " + side)
+                elif last_front_side and stage not in ("TO_FIRST_CORNER", "TO_HOME_CORNER",
+                                                       "PICKUP_EXIT"):
+                    # Drifted off a straight: the line is on the side last seen.
+                    mode = stage + " | RECOVER " + last_front_side
+                    if last_front_side == "LEFT":
+                        drive.write(RECOVER_INNER_DUTY, RIGHT_FOLLOW_DUTY)
+                    else:
+                        drive.write(FOLLOW_DUTY, RECOVER_INNER_DUTY)
                 else:
                     drive.write(FOLLOW_DUTY + steer, RIGHT_FOLLOW_DUTY - steer)
             else:
-                pickup_end_samples = 0
-                return_corner_samples = 0
-                approach_started = None
-                candidate = None
-                side_samples = 0
-                use_side_sensors = return_branch_aligned and unload_side_steering
-                # A positive error steers right by increasing the left-wheel command.
-                error = (right - left) if use_side_sensors else (front_right - front_left)
-                steer_history.append(error)
-                if len(steer_history) > STEER_HISTORY_SAMPLES:
-                    steer_history.pop(0)
-                trend = sum(steer_history)
-                # Earlier readings strengthen a matching error, but cannot command the opposite turn.
-                if return_branch_aligned:
-                    # React to the current side of the line even after a recent opposite error.
-                    target = STEER_PER_SAMPLE * error * max(1, error * trend)
-                    if error * steer < 0:
-                        steer = 0
+                lost_since = None
+                corner_side = None
+                corner_samples = 0
+                end_samples = 0
+                last_front_side = ("LEFT" if not front_right else
+                                   "RIGHT" if not front_left else None)
+                if stage in ("COUNT_PICKUP", "COUNT_DROPOFF"):
+                    if stage == "COUNT_PICKUP":
+                        clear, seen = not (left or right), left != right
+                        needed, target, side = SIDE_CONFIRMATIONS, pickup_branches(), "LEFT"
+                        bay_stage = "PICKUP_SPUR"
+                    else:
+                        clear, seen = not right, right
+                        needed, target, side = MARKER_CONFIRMATIONS, dropoff_branches(), "RIGHT"
+                        bay_stage = "DROPOFF_FORWARD"
+                    if clear:
+                        clear_samples = min(clear_samples + 1, SIDE_CONFIRMATIONS)
+                        branch_armed = branch_armed or clear_samples == SIDE_CONFIRMATIONS
+                        branch_samples = 0
+                    else:
+                        clear_samples = 0
+                        branch_samples = branch_samples + 1 if branch_armed and seen else 0
+                        if branch_samples >= needed:
+                            branch_count += 1
+                            branch_armed = False
+                            branch_samples = 0
+                            output("%s branch %d/%d" % (side, branch_count, target))
+                            if branch_count == target:
+                                action, next_stage = _Pivot(side, now), bay_stage
+                                output("Pivoting %s into the bay" % side)
+                if stage == "TO_FINISH":
+                    if not finish_marker_seen:
+                        finish_marker_seen = side_marker.observe(left and right)
+                    elif pattern == (1, 1, 0, 1):
+                        finish_samples += 1
+                        if finish_samples >= MARKER_CONFIRMATIONS:
+                            return "Start area marker detected; stopped"
+                    else:
+                        finish_samples = 0
+                if action is not None:
+                    drive.write(FOLLOW_DUTY, RIGHT_FOLLOW_DUTY)
                 else:
-                    target = STEER_PER_SAMPLE * trend if error * trend > 0 else 0
-                step = STEER_STEP
-                if use_side_sensors:
-                    target = max(-FOLLOW_DUTY, min(RIGHT_FOLLOW_DUTY, target * UNLOAD_SIDE_STEER_MULTIPLIER))
-                    step *= UNLOAD_SIDE_STEER_MULTIPLIER
-                steer = max(steer - step, min(steer + step, target))
-                mode = ("CORRECT RIGHT" if steer > 0 else
-                        "CORRECT LEFT" if steer < 0 else "STRAIGHT")
-                scale = UNLOAD_SPEED_SCALE if return_branch_aligned else 1
-                drive.write((FOLLOW_DUTY + steer) * scale,
-                            (RIGHT_FOLLOW_DUTY - steer) * scale)
-            if pickup_aligned:
-                mode = "PICKUP SPUR | " + mode
-            elif returning_from_pickup:
-                mode = "PICKUP EXIT | " + mode
+                    # A positive error steers right by increasing the left-wheel command.
+                    error = front_right - front_left
+                    if error:
+                        target_steer = error * ONE_SIDE_STEER
+                        steer = max(steer - STEER_RAMP, min(steer + STEER_RAMP, target_steer))
+                    else:
+                        steer = max(steer - STEER_STEP, min(steer + STEER_STEP, 0))
+                    mode = stage + (" | CORRECT RIGHT" if steer > 0 else
+                                    " | CORRECT LEFT" if steer < 0 else " | STRAIGHT")
+                    drive.write(FOLLOW_DUTY + steer, RIGHT_FOLLOW_DUTY - steer)
             feedback = (pattern, mode)
             if feedback != last_feedback:
                 output("FL/FR/SL/SR=%s | %s" % ("".join(map(str, pattern)), mode))
