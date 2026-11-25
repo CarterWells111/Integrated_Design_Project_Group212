@@ -2,22 +2,25 @@ from machine import Pin
 from utime import sleep_ms, ticks_ms, ticks_diff
 
 # Push button test for the bare 2-terminal panel-mount push button (no LED, no module board).
-# Wiring (PicoBot header numbers, see PicoBot - Getting Started p.4):
-#   button lug 1 -> header pin 29 (= GP22)
-#   button lug 2 -> GND (header pin 28)
+# Wiring (interface board, 17 Nov layout; PicoBot header numbers, see PicoBot - Getting Started p.4):
+#   header pin 29 (= GP22) -> 1 kOhm series resistor R_BTN -> J_BTN pin S -> button lug 1
+#   J_BTN pin G (board GND bus)                                -> button lug 2
+#   J_BTN pin V is not fitted (the button has only S and G); no debounce capacitor on the board.
 # The lugs are interchangeable. Check first with a multimeter (continuity mode) that the
 # button is normally open: no beep when released, beep while pressed.
 #
 # The internal pull-up holds the pin at 3V3, so released -> 1, pressed -> 0 (active-low).
 # Pull-up, not pull-down: RP2350 erratum E9 only affects the internal pull-down.
-# Current when pressed is about 3.3 V / ~50 kOhm (internal pull-up), i.e. tens of uA.
+# Current when pressed is about 3.3 V / ~51 kOhm (internal pull-up + 1 kOhm series), i.e. tens of uA;
+# the pin sits at about 0.07 V when pressed, still a clean logic 0.
+# Debounce is in software only (DEBOUNCE_MS below), since the board has no debounce capacitor.
 BUTTON_PIN = 22  # GP22 (GP20 is now the front-left line sensor, see slow_line_drive.py)
 
 DEBOUNCE_MS = 30  # a new level must stay stable this long before it counts
 
 
 def test_button_raw():
-    "Print the raw pin value; use this first to check the wiring"
+    "Print the raw pin value; use this first to check the wiring (held-down must read 0 through the 1 kOhm)"
     button = Pin(BUTTON_PIN, Pin.IN, Pin.PULL_UP)
     while True:
         value = button.value()
