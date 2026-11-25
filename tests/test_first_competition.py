@@ -3,11 +3,13 @@
 from pathlib import Path
 import subprocess
 import sys
+import types
 import unittest
 from unittest.mock import patch
 
 from Competition import first_competition as core
 from Competition import a_lower_test as al_route
+from Competition import polarity_competition as polarity
 from test_competition import Rig
 from test_competition_routes import RouteRig
 
@@ -105,7 +107,7 @@ class FirstCompetitionTests(unittest.TestCase):
         self.assertEqual(visited, ["A6L", "A6U", "B6L", "B6U"])
         self.assertEqual(sum(message.startswith("Direct bay link:") for message in rig.messages), 20)
         self.assertEqual(sum("Loading bay: backed up, turning 180 degrees" in message
-                             for message in rig.messages), 4)
+                             for message in rig.messages), 3)
         self.assertEqual(result, "All four Competition routes complete; stopped")
         self.assertEqual(rig.mission.state, "DONE")
         self.assertEqual(rig.command, (0, 0))
@@ -141,7 +143,7 @@ class FirstCompetitionTests(unittest.TestCase):
         rig.feed("1111")
         self.assertEqual(rig.command, (0, 0))
         rig.feed("1100")
-        self.assertEqual(rig.command, (-core.HOME_RESET_REVERSE_DUTY,) * 2)
+        self.assertEqual(rig.command, (-0.60, -0.60))
         rig.feed("1111", core.HOME_RESET_CONFIRMATIONS - 1)
         self.assertEqual(rig.mission.state, "RESET_HOME")
         rig.feed("1111")
@@ -200,7 +202,7 @@ class FirstCompetitionTests(unittest.TestCase):
         self.assertEqual(rig.mission.round_index, 1)
         self.assertEqual(rig.diff_ms(rig.now, prepared), core.GRIPPER_WAIT_MS)
         self.assertEqual(core.MAIN_FOLLOW_DUTY, 0.85)
-        self.assertEqual(core.PIVOT_DUTY, 0.50)
+        self.assertEqual(core.PIVOT_DUTY, 0.55)
 
     def test_servo_failure_preparing_next_round_stops(self):
         rig = self.first_round_done()
@@ -315,7 +317,8 @@ root = Path.cwd()
 mode = sys.argv[1]
 sys.path.insert(0, str(root / 'Competition'))
 machine = types.ModuleType('machine')
-def blocked(*args, **kwargs):
+def blocked(gpio, mode, pull):
+    assert (gpio, mode, pull) == (22, blocked.IN, blocked.PULL_UP)
     raise RuntimeError('fake hardware boundary')
 blocked.IN = 0
 blocked.PULL_UP = 1
@@ -335,12 +338,126 @@ prefix = '' if mode == 'script' else 'Competition.'
 shared = sys.modules[prefix + 'first_competition']
 assert sys.modules[prefix + 'a_lower_test'].core is shared
 assert sys.modules[prefix + 'route_common'].core is shared
+polarity = sys.modules[prefix + 'polarity_competition']
+assert polarity.core is shared and polarity.mission_module is shared
+assert issubclass(polarity.PolarityMission, shared.CompetitionMission)
 assert 'machine' in sys.modules
 print('Single shared core:', mode)
 """
             result = subprocess.run([sys.executable, "-B", "-c", script, mode], cwd=ROOT,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_gp22_starts_hall_mission_after_release_and_stops_on_press(self):
+        rig = Rig()
+        starts = []
+        traces = []
+
+        class Clock:
+            def now_ms(self):
+                return rig.now_ms()
+
+            def diff_ms(self, newer, older):
+                return rig.diff_ms(newer, older)
+
+            def sleep_ms(self, duration):
+                rig.now += duration
+                if rig.now >= 3800:
+                    raise KeyboardInterrupt
+
+        class Pin:
+            IN, PULL_UP = 0, 1
+
+            def __init__(self, gpio, mode, pull=None):
+                self.gpio = gpio
+
+            def value(self):
+                if self.gpio == 22:
+                    # Held at boot, bounce, invalid-pose press, valid press, stop.
+                    return int(not any(start <= rig.now < end for start, end in (
+                        (0, 100), (170, 190), (220, 300), (430, 510), (3580, 3670))))
+                return int(self.gpio != core.SENSOR_GPIOS[-1] or rig.now >= 400)
+
+        def run_route(factory, pins, drive, clock, gripper, output, trace_interval_ms):
+            self.assertIs(factory, polarity.PolarityMission)
+            self.assertEqual(tuple(pin.value() for pin in pins), (1, 1, 1, 1))
+            self.assertEqual(trace_interval_ms, 100)
+            starts.append(rig.now)
+            drive.write(0.5, 0.5)
+            output("Hall bay A1L | baseline 1.900 V | entered; awaiting line end")
+            output("Hall bay A1L | baseline 1.900 V | read 2.100 V: N")
+            for index in range(polarity.ROUTE_TRACE_MAX_MESSAGES + 1):
+                output("Moving sample %d" % index)
+            while True:
+                clock.sleep_ms(core.POLL_MS)
+
+        def save_trace(messages):
+            self.assertEqual(rig.command, (0, 0))
+            traces.append(list(messages))
+
+        def print_while_stopped(*args, **kwargs):
+            self.assertEqual(rig.command, (0, 0))
+
+        with (patch.dict(sys.modules, {"machine": types.SimpleNamespace(Pin=Pin, PWM=object())}),
+              patch.object(core, "SystemClock", Clock),
+              patch.object(core, "time", types.SimpleNamespace(sleep_ms=Clock().sleep_ms)),
+              patch.object(core, "GRIPPER_OPEN_DEG", core.GRIPPER_OPEN_DEG),
+              patch.object(core, "build_drive", return_value=rig),
+              patch.object(core, "ServoGripper", return_value=rig) as servo,
+              patch.object(polarity.common, "run_route", side_effect=run_route),
+              patch.object(polarity, "_save_route_trace", side_effect=save_trace),
+              patch("builtins.print", side_effect=print_while_stopped)):
+            core.board_main()
+
+        self.assertEqual(servo.call_args.args[2], 180)
+        self.assertEqual(starts, [3560])
+        self.assertEqual([event[:2] for event in rig.servo], [(560, "OPEN"), (560, "DOWN")])
+        self.assertIn((3580, 0, 0), rig.commands)
+        self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(len(traces), 1)
+        self.assertEqual(len(traces[0]), polarity.ROUTE_TRACE_MAX_MESSAGES + 1)
+        self.assertEqual(traces[0][0], "Hall bay A1L | baseline 1.900 V | read 2.100 V: N")
+        self.assertEqual(traces[0][-1], "Stopped by button")
+
+    def test_motion_trace_samples_noise_but_records_phase_change_and_stop(self):
+        rig = Rig()
+
+        class Controller:
+            profile = {"name": "trace timing"}
+            stage = "FOLLOW"
+            action = None
+            reverse_drive = types.SimpleNamespace(last=(0, 0))
+
+            def __init__(self, drive, clock, gripper, output):
+                self.drive = drive
+
+            def start(self, pattern):
+                return None
+
+            def step(self, pattern):
+                if rig.now == 130:
+                    self.stage = "PIVOT"
+                if rig.now == 220:
+                    self.stop()
+                    return "Done"
+                wheels = (0.55, -0.55) if self.stage == "PIVOT" else (0.6, 0.6)
+                self.reverse_drive.last = wheels
+                self.drive.write(*wheels)
+
+            def stop(self):
+                self.reverse_drive.last = (0, 0)
+                self.drive.stop()
+
+        clock = types.SimpleNamespace(now_ms=rig.now_ms, diff_ms=rig.diff_ms,
+                                      sleep_ms=lambda ms: setattr(rig, "now", rig.now + ms))
+        pin = types.SimpleNamespace(value=lambda: rig.now // core.POLL_MS % 2)
+        result = polarity.common.run_route(Controller, (pin,) * 4, rig, clock, rig,
+                                           output=rig.messages.append, trace_interval_ms=100)
+        self.assertEqual(result, "Done")
+        samples = rig.messages[1:]
+        self.assertEqual([int(line.split()[0]) for line in samples], [0, 100, 130, 220])
+        self.assertIn("PIVOT", samples[2])
+        self.assertIn("Left=+0.000 Right=+0.000", samples[3])
 
 
 if __name__ == "__main__":

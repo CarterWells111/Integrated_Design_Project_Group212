@@ -35,7 +35,7 @@ class LinkRig(Rig):
         self.first_turn()
         self.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                   // core.POLL_MS + 5)
-        self.feed("1111", core.BAY_LINK_CONFIRMATIONS)
+        self.feed("1111", core.TURN_FRONT_PAIR_CONFIRMATIONS)
         if self.link.phase != "ADVANCE":
             raise AssertionError("Side interference prevented first-turn completion")
 
@@ -49,7 +49,7 @@ class LinkRig(Rig):
     def align_next(self):
         self.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                   // core.POLL_MS + 5)
-        return self.feed("1100", core.BAY_LINK_CONFIRMATIONS)
+        return self.feed("1100", core.TURN_FRONT_PAIR_CONFIRMATIONS)
 
 
 class BayLinkTests(unittest.TestCase):
@@ -68,20 +68,20 @@ class BayLinkTests(unittest.TestCase):
         self.assertEqual(rig.link.phase, "REVERSE_CONFIRM")
 
     def test_first_turn_ignores_sides_and_second_turn_uses_opposite_direction(self):
-        for first, command in (("RIGHT", (0.5, -0.5)), ("LEFT", (-0.5, 0.5))):
+        for first, command in (("RIGHT", (0.55, -0.55)), ("LEFT", (-0.55, 0.55))):
             rig = LinkRig(first)
             rig.first_turn()
             rig.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                       // core.POLL_MS + 5)
             self.assertEqual(rig.command, command)
-            rig.feed("1111", core.BAY_LINK_CONFIRMATIONS)
+            rig.feed("1111", core.TURN_FRONT_PAIR_CONFIRMATIONS)
             self.assertEqual(rig.link.phase, "ADVANCE")
             rig.feed("1100", core.BAY_LINK_FORWARD_MIN_MS // core.POLL_MS)
             rig.feed("0000", core.BAY_LINK_CONFIRMATIONS)
             rig.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                       // core.POLL_MS + 5)
             self.assertEqual(rig.command, command[::-1])
-            rig.feed("1100", core.BAY_LINK_CONFIRMATIONS)
+            rig.feed("1100", core.TURN_FRONT_PAIR_CONFIRMATIONS)
             self.assertEqual(rig.result, "DONE")
 
     def test_first_turn_must_leave_its_starting_line(self):
@@ -95,13 +95,15 @@ class BayLinkTests(unittest.TestCase):
         rig = LinkRig()
         rig.first_turn()
         rig.feed("0011", 60)
+        start = len(rig.commands)
         rig.feed("1011", 2)
         self.assertEqual(rig.link.phase, "FIRST_PIVOT")
-        rig.feed("1111", core.BAY_LINK_CONFIRMATIONS - 1)
+        rig.feed("1111")
         self.assertEqual(rig.link.phase, "FIRST_PIVOT")
         rig.feed("1011")
-        rig.feed("1111", core.BAY_LINK_CONFIRMATIONS - 1)
+        rig.feed("1111")
         self.assertEqual(rig.link.phase, "FIRST_PIVOT")
+        self.assertEqual({command[1:] for command in rig.commands[start:]}, {(0.55, -0.55)})
         rig.feed("1111")
         self.assertEqual(rig.link.phase, "ADVANCE")
 
@@ -134,9 +136,9 @@ class BayLinkTests(unittest.TestCase):
         self.assertIsNone(rig.result)
         rig.feed("1101", 10)
         self.assertIsNone(rig.result)
-        rig.feed("1100", core.BAY_LINK_CONFIRMATIONS - 1)
+        rig.feed("1100")
         self.assertIsNone(rig.result)
-        self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(rig.command, (-0.55, 0.55))
         rig.feed("1100")
         self.assertEqual(rig.result, "DONE")
 
@@ -205,7 +207,7 @@ class BayLinkTests(unittest.TestCase):
         if target == "FIRST_PIVOT":
             return
         rig.feed("0011", 60)
-        rig.feed("1111", core.BAY_LINK_CONFIRMATIONS)
+        rig.feed("1111", core.TURN_FRONT_PAIR_CONFIRMATIONS)
         if target == "ADVANCE":
             return
         rig.feed("1100", rig.controller.action.forward_ms // core.POLL_MS)
@@ -235,7 +237,7 @@ class BayLinkTests(unittest.TestCase):
         for unused in range(3):
             rig.branch("RIGHT")
         rig.pivot_to("SPUR_IN")
-        rig.feed("1100", core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 1)
+        rig.follow_spur()
         rig.feed("0011", core.MARKER_CONFIRMATIONS)
         self.assertIsInstance(rig.controller.action, core._BayLink)
         rig.next_bay()
@@ -245,7 +247,7 @@ class BayLinkTests(unittest.TestCase):
         rig.feed("0100", 6)
         self.assertGreater(rig.command[0], rig.command[1])
 
-    def test_geometry_selects_northbound_connector_for_each_rack_and_level(self):
+    def test_first_connector_uses_configured_directions_for_each_rack_and_level(self):
         for entry, side in ((None, "LEFT"), (a_upper_test, "RIGHT"),
                             (b_lower_test, "RIGHT"), (b_upper_test, "LEFT")):
             rig = self.bay_end(entry)

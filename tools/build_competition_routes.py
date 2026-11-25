@@ -14,14 +14,30 @@ AREA_ORIGIN = "first LEFT entry"
 AREA_START_MESSAGE = "Place before B1L, facing north, with only the fronts HIGH (1100)."
 
 
-class LoadingAreaController(CompetitionController):
-    """Enter B1L on the first stable LEFT signal, then reuse the complete BL route."""
+class LoadingAreaController(PolarityMixin, CompetitionController):
+    """Enter B1L on the first stable LEFT signal and scan with the BL route."""
+
+    _pickup_turn_target = lower.AL_PICKUP_TURN_CONTACTS
 
     def __init__(self, drive, clock, gripper, output=print,
-                 test_pickup_bay=TEST_PICKUP_BAY, detector=None):
+                 test_pickup_bay=None, detector=None, hall=None):
         self.entry_samples = 0
+        self._polarity_init(hall, {side: list(names) for side, names in SIDE_LOADINGS.items()})
+        if hall is not None:
+            test_pickup_bay = None
+            detector = self._detect
         CompetitionController.__init__(self, drive, clock, gripper, output,
                                        test_pickup_bay, detector)
+
+    def _at_spur_end(self, now):
+        if self.hall is None:
+            return CompetitionController._at_spur_end(self, now)
+        return PolarityMixin._at_spur_end(self, now)
+
+    def _begin(self, action, next_stage):
+        if self.hall is None:
+            return CompetitionController._begin(self, action, next_stage)
+        return PolarityMixin._begin(self, action, next_stage)
 
     def start(self, pattern):
         self.drive.stop()
@@ -31,10 +47,14 @@ class LoadingAreaController(CompetitionController):
             return self.stop("Start before B1L with only the two front sensors HIGH (1100); stopped")
         if self.gripper is None:
             return self.stop("A configured gripper port is required; stopped")
+        if self.hall is not None:
+            baseline = self.hall.calibrate()
+            self.output("Hall baseline %.3f V (keep boxes away from the sensor at start)" % baseline)
         self._stage("WAIT_LEFT_ENTRY", self.clock.now_ms())
         self.output("Follow north: first stable LEFT HIGH enters B1L; no box departure or branch-3 count")
-        self.output("TEST pickup: %s; close/wait, reverse/%d-contact turn, Loading 3 release, then home" %
-                    ("detector" if self.detector is not None else
+        self.output("Pickup selection: %s; close/wait, reverse/%d-contact turn, release, then home" %
+                    ("Hall polarity" if self.hall is not None else
+                     "detector" if self.detector is not None else
                      "none" if self.test_pickup_bay is None else self.slots[self.test_pickup_bay - 1],
                      self.pickup_turn_contacts))
         return None
@@ -42,7 +62,7 @@ class LoadingAreaController(CompetitionController):
     def _step(self, pattern):
         if (self.stage != "WAIT_LEFT_ENTRY" or self.terminal is not None
                 or self.action is not None):
-            return CompetitionController._step(self, pattern)
+            return PolarityMixin._step(self, pattern)
         if len(pattern) != 4 or any(type(value) is not int or value not in (0, 1) for value in pattern):
             return self.stop("Invalid line sensor reading; stopped")
         now = self.clock.now_ms()
@@ -54,6 +74,49 @@ class LoadingAreaController(CompetitionController):
             self._begin(self._pivot("LEFT", now, bay=True), "SPUR_IN")
             return None
         return self._follow(pattern, now)
+
+
+def _board_hall_sensor():
+    from machine import ADC, Pin
+    return HallSensor(ADC(Pin(HALL_GPIO)))
+'''
+
+
+AU_HALL_ENTRY = '''
+START_PATTERN = (1, 1, 1, 1)
+
+
+class UpperAHallTest(polarity_route(CompetitionController)):
+    def __init__(self, drive, clock, gripper, output=print, hall=None, free=None):
+        if hall is None:
+            hall = board_hall_sensor()
+        if free is None:
+            free = {side: list(names) for side, names in SIDE_LOADINGS.items()}
+        super().__init__(drive, clock, gripper, output, hall=hall, free=free)
+        gripper.open_deg = POLARITY_GRIPPER_OPEN_DEG
+        core.TURN_180_TIMEOUT_MS = POLARITY_TURN_180_TIMEOUT_MS
+
+    def start(self, pattern):
+        if tuple(pattern) != START_PATTERN:
+            return self.stop("A upper needs the ramp-facing 1111 start; stopped")
+        baseline = self.hall.calibrate()
+        self.output("Hall baseline %.3f V (keep boxes away from the sensor at start)" % baseline)
+        return self.start_from_ramp(pattern)
+
+
+ENTRY_CONTROLLER = UpperAHallTest
+
+
+def run_route(pins, drive, clock, gripper, output=print, **options):
+    return common.run_route(ENTRY_CONTROLLER, pins, drive, clock, gripper, output, **options)
+
+
+def board_main():
+    run_button_mission(ENTRY_CONTROLLER, "A upper Hall full test")
+
+
+if __name__ == "__main__":
+    board_main()
 '''
 
 
@@ -68,7 +131,7 @@ def build_route(route, area=False):
     lower_source, lower_names = section("Competition/a_lower_test.py",
                                         exclude=("run_route", "board_main"), strip_relative_import=True)
     common_source, common_names = section("Competition/route_common.py",
-                                          exclude=("run_route", "board_main"), strip_relative_import=True)
+                                          exclude=(("board_main",) if route == "a_upper" else ("run_route", "board_main")), strip_relative_import=True)
     profile_source, unused = section("Competition/" + route + "_test.py",
                                      exclude=("run_route", "board_main"), strip_relative_import=True)
     entry = ENTRY[ENTRY.index("ENTRY_CONTROLLER ="):]
@@ -78,9 +141,30 @@ TEST_REVISION = common.COMMON_REVISION + " | " + PROFILE["name"]
 ROUTE_LABEL = "%s1%s..%s6%s -> %s -> home" % (
     PROFILE["rack"], PROFILE["level"], PROFILE["rack"], PROFILE["level"], PROFILE["destination"])
 '''
+    if route == "a_upper":
+        polarity_source, unused = section("Competition/polarity_competition.py", include=(
+            "POLARITY_REVISION", "HALL_GPIO", "HALL_THRESHOLD_V", "HALL_SAMPLES", "HALL_VREF",
+            "POLARITY_SIDE", "HALL_APPROACH_MS", "HALL_SETTLE_MS", "POLARITY_GRIPPER_OPEN_DEG",
+            "POLARITY_TURN_180_TIMEOUT_MS", "POLARITY_RAMP_DUTY", "UPPER_PICKUP_EXIT_EXTRA_MS",
+            "BUTTON_GPIO", "BUTTON_DEBOUNCE_MS", "ROUTE_TRACE_INTERVAL_MS", "ROUTE_TRACE_MAX_MESSAGES",
+            "ROUTE_TRACE_FILE", "SIDE_LOADINGS", "HallSensor", "_HallApproach", "_ExtraTurn",
+            "_RecordingDrive", "_side_geometry", "PolarityMixin", "polarity_route",
+            "board_hall_sensor", "_save_route_trace", "run_button_mission"))
+        settings += "\n" + polarity_source
+        entry = AU_HALL_ENTRY
     if area:
         settings = settings.replace("FULL_AL_ROUTE = True", "FULL_AL_ROUTE = False")
-        settings += '\nTEST_REVISION += " | first-left-area-entry"\n' + BL_AREA_ENTRY
+        settings = settings.replace('PROFILE["destination"])', '"polarity loading")')
+        polarity_source, unused = section("Competition/polarity_competition.py", include=(
+            "HALL_GPIO", "HALL_THRESHOLD_V", "HALL_SAMPLES", "HALL_VREF", "POLARITY_SIDE",
+            "HALL_APPROACH_MS", "HALL_SETTLE_MS",
+            "UPPER_PICKUP_EXIT_EXTRA_MS", "SIDE_LOADINGS",
+            "HallSensor", "_HallApproach", "_RecordingDrive", "_ExtraTurn",
+            "_side_geometry", "PolarityMixin"))
+        settings += ('\nTEST_REVISION += " | first-left-area-hall-approach"\n'
+                     + polarity_source + "\n\n" + BL_AREA_ENTRY)
+        entry = entry.replace("print(run_route(pins, drive, clock, gripper))",
+                              "print(run_route(pins, drive, clock, gripper, hall=_board_hall_sensor()))")
     contents = ("\"\"\"Generated standalone Competition route. Run explicitly via the Pico REPL.\n"
                 "Source: tools/build_competition_routes.py and current Competition modules.\n"
                 "Edit the source modules, then rebuild; no on-board project imports are needed.\n\"\"\"\n\n"

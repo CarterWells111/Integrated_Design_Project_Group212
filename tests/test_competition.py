@@ -99,15 +99,18 @@ class Rig:
         self.feed("1101" if side == "RIGHT" else "1110", core.SIDE_CONFIRMATIONS)
 
     def line_end(self):
-        self.feed("1100", core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 1)
+        self.follow_spur()
         self.feed("0000", core.MARKER_CONFIRMATIONS)
+
+    def follow_spur(self):
+        self.feed("1100", core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 1)
 
     def turnaround(self):
         self.until(lambda: self.controller.action is not None
                    and "TURN 180" in self.controller.action.label)
         self.feed("0000", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS
                             + core.PIVOT_DARK_MS) // core.POLL_MS + 5)
-        contacts = (getattr(self.controller, "pickup_turn_contacts", route.AL_PICKUP_TURN_CONTACTS)
+        contacts = (self.controller._loaded_turn_contacts()
                     if self.controller.pickup_commanded and self.controller.reverse_drive is not None
                     else core.TURN_180_LINE)
         for unused in range(contacts - 1):
@@ -143,7 +146,7 @@ class Rig:
         # Side flashes are irrelevant on the first quarter-turn.
         self.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                   // core.POLL_MS + 5)
-        self.feed("1111", core.BAY_LINK_CONFIRMATIONS)
+        self.feed("1111", core.TURN_FRONT_PAIR_CONFIRMATIONS)
         if self.controller.action.phase != "ADVANCE":
             raise AssertionError("First bay-link turn did not accept the front pair")
         self.feed("1100", action.forward_ms // core.POLL_MS)
@@ -151,13 +154,11 @@ class Rig:
             self.feed("0000", core.BAY_LINK_CONFIRMATIONS)
         self.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                   // core.POLL_MS + 5)
-        self.feed("1111", core.BAY_LINK_CONFIRMATIONS)
+        self.feed("1111", core.TURN_FRONT_PAIR_CONFIRMATIONS)
         if self.controller.action is None and action.require_clear_exit:
             raise AssertionError("Second bay-link turn accepted side interference")
         if action.require_clear_exit:
-            self.feed("1100", core.BAY_LINK_CONFIRMATIONS)
-        if action.phase == "ENTRY_TRIM":
-            self.feed("1011", core.MARKER_CONFIRMATIONS)
+            self.feed("1100", core.TURN_FRONT_PAIR_CONFIRMATIONS)
         if (self.controller.bay != previous + 1 or self.controller.stage != "SPUR_IN"
                 or self.controller.action is not None):
             raise AssertionError("Next bay did not start after stable 1100")
@@ -169,11 +170,9 @@ class Rig:
         self.until(lambda: self.controller.action is not None)
         self.until(lambda: "REVERSE" in self.controller.action.label)
         self.feed("1100", 2)
-        self.feed("0010", core.MARKER_CONFIRMATIONS)
-        # Mirrored reverse: the physical left wheel stops when its side lights.
-        if self.command != (0, -core.REVERSE_DUTY):
-            raise AssertionError("Mirrored bay reverse stopped the wrong wheel")
-        self.feed("0011", core.MARKER_CONFIRMATIONS)
+        self.feed("0010", core.MARKER_CONFIRMATIONS + 1)
+        if self.controller.action.label != "PIVOT RIGHT":
+            raise AssertionError("The first side marker did not start the right pivot")
         self.pivot_to("TO_HOME_CORNER")
         self.feed("0010", core.SIDE_CONFIRMATIONS)
         self.pivot_to("TO_FINISH")
@@ -208,21 +207,66 @@ class FieldMapTests(unittest.TestCase):
         integrated = ast.parse((ROOT / "Competition/first_competition.py").read_text(encoding="utf-8"))
         current = {node.name: node for node in integrated.body
                    if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+        updated_definitions = {"board_main", "_Pivot", "_Turnaround", "DifferentialDrive", "_GripThenMove", "run_slow_line"}
         for node in original.body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name != "board_main":
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name not in updated_definitions:
                 self.assertEqual(ast.dump(node), ast.dump(current[node.name]), node.name)
 
 
 class CompetitionTests(unittest.TestCase):
-    def test_serial_start_uses_175_degrees_with_an_older_cached_support_module(self):
+    def test_both_wheel_trims_at_motor_output(self):
+        from unittest.mock import Mock
+        from Competition import first_competition as core
+        for sign in (-1, 1):
+            left, right = Mock(), Mock()
+            drive = core.DifferentialDrive(left, right, sign, 1)
+            for request, expected, expected_right in (
+                ((0.60, 0.60), 0.61, 0.61), ((-0.60, -0.60), -0.61, -0.61),
+                ((-0.55, 0.55), -0.60, 0.60), ((0.55, -0.55), 0.60, -0.60),
+                ((-0.25, 0.70), -0.60, 0.60), ((0.25, -0.70), 0.60, -0.60),
+                ((0.99, 1), 1, 1), ((-0.99, -1), -0.61, -0.61),
+                ((0, 0.60), 0, 0.61), ((0.60, 0), 0.61, 0),
+            ):
+                drive.write(*request)
+                self.assertAlmostEqual(left.write.call_args.args[0], sign * expected)
+                self.assertAlmostEqual(right.write.call_args.args[0], expected_right)
+                self.assertAlmostEqual(drive.wheel_duties[1], expected_right)
+                self.assertAlmostEqual(drive.wheel_duties[0], expected)
+            drive.stop()
+            left.write.assert_called_with(0)
+            right.write.assert_called_with(0)
+            self.assertEqual(drive.wheel_duties, (0, 0))
+
+    def test_reverse_wheel_duties_stay_equal_for_all_front_patterns(self):
+        from unittest.mock import Mock
+        from Competition import first_competition as core
+        left, right = Mock(), Mock()
+        drive = core.DifferentialDrive(left, right, 1, 1)
+        pins = [Mock() for _ in range(4)]
+        duties = (-0.61, -0.61)
+        for bits in ("0110", "1001", "1100", "0000"):
+            for pin, bit in zip(pins, bits):
+                pin.value.return_value = int(bit)
+            self.assertEqual(core.read_drive_pattern(pins, drive), tuple(map(int, bits)))
+            drive.write(-0.60, -0.60)
+            left.write.assert_called_with(duties[0])
+            right.write.assert_called_with(duties[1])
+            self.assertEqual(drive.wheel_duties, duties)
+            drive.write(-0.55, 0.55)
+            self.assertAlmostEqual(drive.wheel_duties[0], -0.60)
+            self.assertAlmostEqual(drive.wheel_duties[1], 0.60)
+            drive.stop()
+            self.assertEqual(drive.wheel_duties, (0, 0))
+
+    def test_serial_start_uses_180_degrees_with_an_older_cached_support_module(self):
         class BeforeHardware(Exception):
             pass
 
         def capture(open_deg, closed_deg):
-            self.assertEqual((open_deg, closed_deg), (175, 195))
+            self.assertEqual((open_deg, closed_deg), (180, 195))
             raise BeforeHardware()
 
-        with patch.object(core, "GRIPPER_OPEN_DEG", 170):
+        with patch.object(core, "GRIPPER_OPEN_DEG", 175):
             with patch.object(core, "_valid_gripper_angles", side_effect=capture):
                 with self.assertRaises(BeforeHardware):
                     route.board_main()
@@ -239,8 +283,28 @@ class CompetitionTests(unittest.TestCase):
         self.assertEqual(rig.controller.action.turn.pivot.started, 600)
         rig.feed("0000", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS + core.PIVOT_DARK_MS)
                  // core.POLL_MS + 5)
-        rig.feed("1100", core.MARKER_CONFIRMATIONS)
+        start = len(rig.commands)
+        rig.feed("1100")
+        rig.feed("1000")
+        rig.feed("1100")
+        self.assertEqual(rig.controller.stage, "START_ALIGN")
+        self.assertEqual({command[1:] for command in rig.commands[start:]}, {(-0.55, 0.55)})
+        rig.feed("1100")
         self.assertEqual(rig.controller.stage, "DEPART")
+
+    def test_shared_pivot_keeps_turning_through_multiple_front_confirmations(self):
+        rig = Rig()
+        c = rig.controller
+        c._stage("TO_FIRST_CORNER", rig.now)
+        c._begin(core._Pivot("RIGHT", rig.now, axle_ms=0), "COUNT_FIRST")
+        with patch.object(core, "PIVOT_CONFIRMATIONS", 3):
+            rig.feed("0000", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS) // core.POLL_MS + 1)
+            start = len(rig.commands)
+            rig.feed("1100", 2)
+            self.assertEqual(c.stage, "TO_FIRST_CORNER")
+            self.assertEqual({command[1:] for command in rig.commands[start:]}, {(0.55, -0.55)})
+            rig.feed("1100")
+        self.assertEqual(c.stage, "COUNT_FIRST")
 
     def test_stop_during_start_forward_prevents_the_left_turn(self):
         rig = Rig()
@@ -281,7 +345,7 @@ class CompetitionTests(unittest.TestCase):
                     if expected is not None:
                         break
 
-    def test_pickup_keeps_wheels_stopped_for_full_three_second_wait(self):
+    def test_pickup_waits_two_seconds_from_close_before_powered_reverse(self):
         rig = Rig(test_pickup_bay=1)
         rig.begin()
         for unused in range(3):
@@ -290,11 +354,10 @@ class CompetitionTests(unittest.TestCase):
         rig.line_end()
         rig.until(lambda: bool(rig.servo))
         closed_at = rig.servo[0][0]
-        rig.feed("1100", core.GRIPPER_WAIT_MS // core.POLL_MS - 1)
+        rig.feed("1100", 2000 // core.POLL_MS - 1)
         self.assertEqual(rig.command, (0, 0))
         rig.until(lambda: rig.command[0] < 0 and rig.command[1] < 0)
-        self.assertGreaterEqual(rig.diff_ms(rig.now, closed_at),
-                                core.GRIPPER_WAIT_MS + core.PIVOT_STOP_MS)
+        self.assertEqual(rig.diff_ms(rig.now, closed_at), 2000)
 
     def test_complete_a1_to_a6_pickup_loading1_home(self):
         rig = Rig()
@@ -343,8 +406,13 @@ class CompetitionTests(unittest.TestCase):
     def test_route_only_never_closes_or_releases_claw(self):
         rig = Rig(test_pickup_bay=None)
         rig.begin()
-        for bay in range(1, 7):
+        for bay in range(1, 6):
             rig.visit(bay)
+        start = len(rig.commands)
+        rig.visit(6)
+        first_pivot = next((left, right) for unused, left, right in rig.commands[start:]
+                           if left * right < 0)
+        self.assertEqual(first_pivot, (-0.55, 0.55))
         self.assertIn("route test complete", rig.loading_and_home())
         self.assertEqual(rig.servo, [])
         self.assertFalse(rig.controller.dropoff_commanded)
@@ -357,7 +425,7 @@ class CompetitionTests(unittest.TestCase):
                 rig.feed(pattern, 60 + route.START_FORWARD_MS // core.POLL_MS)
                 self.assertEqual(rig.controller.stage, "START_ALIGN")
                 rig.feed("0000", 15)
-                rig.feed(pattern, core.MARKER_CONFIRMATIONS - 1)
+                rig.feed(pattern, core.TURN_FRONT_PAIR_CONFIRMATIONS - 1)
                 self.assertEqual(rig.controller.stage, "START_ALIGN")
                 rig.feed(pattern)
                 self.assertEqual(rig.controller.stage, "DEPART")
@@ -367,9 +435,9 @@ class CompetitionTests(unittest.TestCase):
         rig = Rig()
         rig.controller.start((1, 1, 1, 1))
         rig.feed("0000", 60 + route.START_FORWARD_MS // core.POLL_MS)
-        rig.feed("1100", core.MARKER_CONFIRMATIONS - 1)
+        rig.feed("1100", core.TURN_FRONT_PAIR_CONFIRMATIONS - 1)
         rig.feed("1000")
-        rig.feed("1100", core.MARKER_CONFIRMATIONS - 1)
+        rig.feed("1100", core.TURN_FRONT_PAIR_CONFIRMATIONS - 1)
         self.assertEqual(rig.controller.stage, "START_ALIGN")
         rig.feed("1100")
         self.assertEqual(rig.controller.stage, "DEPART")
@@ -456,16 +524,19 @@ class CompetitionTests(unittest.TestCase):
         self.assertGreater(rig.command[0], rig.command[1])
         self.assertIsNone(rig.controller.action)
 
-    def test_unconfirmed_spur_line_loss_before_minimum_still_recovers(self):
+    def test_unconfirmed_spur_line_loss_turns_to_recover_only_after_the_guard(self):
         rig = Rig()
         # Model a spur transition without confirmed front-pair alignment.
         rig.controller._stage("SPUR_IN", rig.now)
-        self.assertFalse(rig.controller.spur_entry_confirmed)
+        self.assertFalse(rig.controller.spur_end_armed)
         rig.feed("1000")
-        rig.feed("0000", 10)
+        rig.feed("0000", 2000 // core.POLL_MS - 2)
         self.assertIsNone(rig.controller.action)
         self.assertEqual(rig.servo, [])
-        self.assertEqual(rig.command[0], core.RECOVER_INNER_DUTY)
+        self.assertEqual(rig.command, (0.65, 0.65))
+        rig.feed("0000")
+        self.assertEqual(rig.command, (-0.55, 0.55))
+        self.assertIsNone(rig.controller.action)
 
     def test_uncertain_detector_stops_before_gripper_or_reverse(self):
         rig = Rig(detector=lambda name: None)

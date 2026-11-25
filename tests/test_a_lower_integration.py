@@ -18,12 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class IntegratedLowerTests(unittest.TestCase):
-    def test_a5_short_end_flicker_cannot_skip_confirmation(self):
+    def test_a5_end_flicker_cannot_skip_confirmation(self):
         rig = AreaRig()
         rig.begin()
         for bay in range(1, 5):
             rig.visit(bay)
         self.assertEqual(rig.controller.bay, 5)
+        rig.follow_spur()
         rig.feed("1000")
         rig.feed("0000", core.MARKER_CONFIRMATIONS - 1)
         self.assertEqual(rig.command, (0, 0))
@@ -38,7 +39,7 @@ class IntegratedLowerTests(unittest.TestCase):
         self.assertEqual(rig.controller.next_bay, 6)
         self.assertEqual(rig.servo, [])
 
-    def test_all_short_al_spurs_link_then_pickup_unload_and_home(self):
+    def test_all_al_spurs_link_then_pickup_unload_and_home(self):
         for entry in ("modular", "full_bundle", "area_bundle"):
             for wrapped in (False, True):
                 with self.subTest(entry=entry, wrapped=wrapped):
@@ -53,9 +54,8 @@ class IntegratedLowerTests(unittest.TestCase):
                         rig.pivot_to("SPUR_IN")
                     for bay in range(1, 6):
                         self.assertEqual(rig.controller.bay, bay)
-                        rig.feed("1100", 1)
+                        rig.follow_spur()
                         rig.feed("1000", 1)
-                        self.assertLess(rig.controller.spur_on_line_ms, core.PICKUP_SPUR_MIN_MS)
                         rig.feed("0000", core.MARKER_CONFIRMATIONS)
                         self.assertEqual(rig.command, (0, 0))
                         self.assertIsNotNone(rig.controller.action)
@@ -63,7 +63,8 @@ class IntegratedLowerTests(unittest.TestCase):
                         self.assertEqual(rig.controller.next_bay, bay + 1)
                         self.assertEqual(rig.servo, [])
                         rig.next_bay()
-                    rig.feed("0000", core.MARKER_CONFIRMATIONS + 1)
+                    rig.line_end()
+                    rig.feed("0000")
                     self.assertEqual([event[1] for event in rig.servo], ["CLOSE"])
                     rig.turnaround()
                     rig.return_to_main()
@@ -74,6 +75,7 @@ class IntegratedLowerTests(unittest.TestCase):
         rig.begin()
         for bay in range(1, 6):
             rig.visit(bay)
+        rig.follow_spur()
         return rig
 
     def test_a6_end_rejects_front_flicker_and_ignores_side_lights(self):
@@ -100,7 +102,7 @@ class IntegratedLowerTests(unittest.TestCase):
                     rig.feed("0000")
                 self.assertIn("Controller error", rig.controller.terminal)
             else:
-                rig.feed("0000", core.GRIPPER_WAIT_MS // core.POLL_MS - 1)
+                rig.feed("0000", core.PICKUP_CLOSE_WAIT_MS // core.POLL_MS - 1)
                 self.assertEqual([event[1] for event in rig.servo], ["CLOSE"])
                 self.assertEqual(rig.command, (0, 0))
                 self.assertIsNone(rig.controller.action.action.motion)
@@ -109,7 +111,7 @@ class IntegratedLowerTests(unittest.TestCase):
             self.assertEqual(rig.command, (0, 0))
             self.assertEqual([event[1] for event in rig.servo], ["CLOSE"])
 
-    def test_short_a6_line_end_grips_before_any_further_forward_drive(self):
+    def test_a6_line_end_grips_before_any_further_forward_drive(self):
         for bundled in (False, True):
             for wrapped in (False, True):
                 with self.subTest(bundled=bundled, wrapped=wrapped):
@@ -122,8 +124,7 @@ class IntegratedLowerTests(unittest.TestCase):
                         rig.visit(bay)
                     self.assertEqual(rig.controller.bay, 6)
                     self.assertEqual(rig.controller.stage, "SPUR_IN")
-                    rig.feed("1100", 5)
-                    self.assertLess(rig.controller.spur_on_line_ms, core.PICKUP_SPUR_MIN_MS)
+                    rig.follow_spur()
                     rig.feed("0000", core.MARKER_CONFIRMATIONS - 1)
                     self.assertEqual(rig.command, (0, 0))
                     self.assertFalse(rig.controller.pickup_commanded)
@@ -172,7 +173,8 @@ class IntegratedLowerTests(unittest.TestCase):
         area.begin()
         self.assertIs(full.controller.reverse_drive.drive, full)
         self.assertIs(area.controller.reverse_drive.drive, area)
-        for bay, duration in enumerate((1200, 1300, 1400, 1500, 1600), 1):
+        duration = 800
+        for bay in range(1, 6):
             for rig in (full, area):
                 rig.line_end()
             full_action, area_action = full.controller.action, area.controller.action
@@ -201,13 +203,13 @@ class IntegratedLowerTests(unittest.TestCase):
             rig.controller.bay = 1
             rig.controller._at_spur_end(rig.now)
             action = rig.controller.action
-            self.assertEqual(action.reverse_ms, 2700)
-            self.assertEqual(action.forward_ms, 1200)
+            self.assertEqual(action.reverse_ms, 1800)
+            self.assertEqual(action.forward_ms, 800)
             self.assertFalse(action.require_reverse_pair)
             self.assertFalse(action.require_dark_advance)
             self.assertFalse(action.require_clear_exit)
 
-    def test_full_al_stop_during_corrected_reverse_is_latched(self):
+    def test_full_al_stop_during_reverse_is_latched(self):
         rig = Rig()
         rig.begin()
         for unused in range(3):
@@ -215,7 +217,7 @@ class IntegratedLowerTests(unittest.TestCase):
         rig.pivot_to("SPUR_IN")
         rig.line_end()
         rig.feed("0100", core.PIVOT_STOP_MS // core.POLL_MS + 4)
-        self.assertLess(abs(rig.command[0]), abs(rig.command[1]))
+        self.assertEqual(rig.command, (-0.60, -0.60))
         rig.controller.stop("Operator stop")
         rig.feed("1111", 500)
         self.assertEqual(rig.command, (0, 0))

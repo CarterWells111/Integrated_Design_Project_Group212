@@ -1,7 +1,7 @@
 """Shared vehicle-tuned actions and the four-round first Competition entry.
 
 The action and original route definitions below are retained for reuse. The
-board entry at the end runs the four separate Competition route controllers.
+board entry at the end runs the four-round Hall-sorting mission.
 
 Preserved reference route, with every turn a pivot in place:
 start box -> pivot left at the first corner -> count left branches, pivot left into
@@ -18,6 +18,9 @@ first drives forward AXLE_ALIGN_MS to bring the axle (the pivot point) onto the 
 SENSOR_GPIOS = (20, 19, 21, 18)
 # Left motor forward sign observed on the assembled vehicle.
 POWERED_LEFT_FORWARD_SIGN = 1
+FORWARD_DUTY_BOOST = 0.01
+STRAIGHT_REVERSE_DUTY = 0.61
+PHYSICAL_PIVOT_DUTY = 0.60
 POWERED_ROUTE_REVISION = "gripper-route-1123-v1"
 
 # Legacy single-route settings for the retained run_slow_line() reference only.
@@ -62,10 +65,11 @@ AXLE_ALIGN_MS = int(1000 * SIDE_SENSOR_TO_AXLE_CM / FOLLOW_SPEED_CM_PER_S)
 # front sensor lights first; stopping there left the robot on the line edge and it lost
 # the line (17 Nov run 2). The fronts must first leave any line they start on, and
 # readings before PIVOT_MIN_MS are ignored as noise (a 90-degree pivot takes ~0.5 s).
-PIVOT_DUTY = 0.50
+PIVOT_DUTY = 0.55
 PIVOT_STOP_MS = 150
 PIVOT_MIN_MS = 300
 PIVOT_CONFIRMATIONS = 1
+TURN_FRONT_PAIR_CONFIRMATIONS = 2
 # A fast sweep can pass the both-fronts moment between readings, so each front sensor
 # lighting within this window of the other also counts as both on the line.
 PIVOT_PAIR_WINDOW_MS = 100
@@ -73,9 +77,9 @@ PIVOT_PAIR_WINDOW_MS = 100
 PIVOT_DARK_MS = 100
 PIVOT_TIMEOUT_MS = 5000
 # Bay exits: reverse straight; each wheel stops once its side sensor is on the main line.
-REVERSE_DUTY = 0.50
+REVERSE_DUTY = 0.60
 REVERSE_TIMEOUT_MS = 4000
-DROPOFF_FORWARD_MS = 600  # 23 Nov: less far into the dropoff bay (was 1000)
+DROPOFF_FORWARD_MS = 900
 # After opening at the dropoff, reverse this soon so the box is not knocked (23 Nov).
 DROPOFF_RELEASE_MS = 300
 DROPOFF_EXIT_PAUSE_MS = 0  # no extra stop before reversing out of the dropoff bay
@@ -163,6 +167,10 @@ class _Pivot:
         self.left_seen = None
         self.right_seen = None
 
+    def _spin(self, drive):
+        duty = -PIVOT_DUTY if self.side == "LEFT" else PIVOT_DUTY
+        drive.write(duty, -duty)
+
     def step(self, drive, clock, now, pattern, output):
         """Drive one tick. Return "DONE", an error message, or None while running."""
         front_left, front_right = pattern[0], pattern[1]
@@ -219,13 +227,7 @@ class _Pivot:
         self.samples = self.samples + 1 if ready else 0
         if self.samples >= PIVOT_CONFIRMATIONS:
             return "DONE"
-        if ready:
-            # Stop while confirming so the line is not swept past.
-            drive.stop()
-        elif self.side == "LEFT":
-            drive.write(-PIVOT_DUTY, PIVOT_DUTY)
-        else:
-            drive.write(PIVOT_DUTY, -PIVOT_DUTY)
+        self._spin(drive)
         return None
 
 
@@ -257,9 +259,12 @@ class _PivotPlus:
 class _Turnaround:
     """Back up briefly from the loading bay line end, then pivot left 180 degrees."""
 
-    def __init__(self, now):
+    def __init__(self, now, reverse_ms=LOADING_REVERSE_MS, pause_ms=PIVOT_STOP_MS):
         self.label = "BACK UP"
         self.started = now
+        self.reverse_ms = reverse_ms
+        self.pause_ms = pause_ms
+        self.reverse_started = None
         self.pivot = None
 
     def step(self, drive, clock, now, pattern, output):
@@ -267,9 +272,12 @@ class _Turnaround:
         if self.pivot is not None:
             return self.pivot.step(drive, clock, now, pattern, output)
         elapsed = clock.diff_ms(now, self.started)
-        if elapsed < PIVOT_STOP_MS:
+        if elapsed < self.pause_ms:
             drive.stop()
-        elif elapsed < PIVOT_STOP_MS + LOADING_REVERSE_MS:
+            return None
+        if self.reverse_started is None:
+            self.reverse_started = now
+        if clock.diff_ms(now, self.reverse_started) < self.reverse_ms:
             drive.write(-REVERSE_DUTY, -REVERSE_DUTY)
         else:
             drive.stop()
@@ -345,9 +353,10 @@ GRIPPER_MIN_US = 500
 GRIPPER_MAX_US = 2500
 GRIPPER_SPAN_DEG = 270
 GRIPPER_WAIT_MS = 3000
+PICKUP_CLOSE_WAIT_MS = 2000
 # The arm was refitted on 23 November 2026 because 270 degrees (the servo's limit) did
-# not close far enough. The latest requested startup opening is 175 degrees (24 Nov).
-GRIPPER_OPEN_DEG = 175
+# not close far enough. The current startup opening is 180 degrees.
+GRIPPER_OPEN_DEG = 180
 GRIPPER_CLOSED_DEG = 195
 # Tilt servo on J36 = Servo 2 (GP13), open/close on J35 = Servo 1 (GP15); identified by
 # moving GP13 on 23 November 2026. 0 degrees is tilted up, 15 degrees is down; the
@@ -450,7 +459,7 @@ class _ForwardThen:
 
 
 class _GripThenMove:
-    """Keep wheels stopped for three seconds, then start the original manoeuvre."""
+    """Keep wheels stopped for the gripper wait, then start the original manoeuvre."""
 
     def __init__(self, gripper, command, motion_factory, now):
         self.gripper = gripper
@@ -468,6 +477,7 @@ class _GripThenMove:
             if not self.commanded:
                 if self.command == "CLOSE":
                     self.gripper.close()
+                    self.started = now
                 elif self.command == "OPEN":
                     _tilt(self.gripper, "tilt_down")
                 else:
@@ -475,7 +485,7 @@ class _GripThenMove:
                 self.commanded = True
                 output("Gripper %s commanded (%s first): stopped for %d ms (no grip feedback)" %
                        (self.command, "close" if self.command == "CLOSE" else "tilt down",
-                        GRIPPER_WAIT_MS if self.command == "CLOSE"
+                        PICKUP_CLOSE_WAIT_MS if self.command == "CLOSE"
                         else TILT_STEP_MS + DROPOFF_RELEASE_MS))
             if (not self.second_done and self.command == "OPEN"
                     and clock.diff_ms(now, self.started) >= TILT_STEP_MS):
@@ -485,7 +495,7 @@ class _GripThenMove:
                 output("Gripper OPEN: open commanded")
             # Dropoff reverses DROPOFF_RELEASE_MS after opening; pickup waits the full time.
             wait_ms = (TILT_STEP_MS + DROPOFF_RELEASE_MS if self.command == "OPEN"
-                       else GRIPPER_WAIT_MS)
+                       else PICKUP_CLOSE_WAIT_MS)
             if clock.diff_ms(now, self.started) < wait_ms:
                 return None
             # The movement's pause and deadlines start AFTER the gripper wait.
@@ -543,7 +553,7 @@ def run_slow_line(pins, drive, clock, output=print, *, gripper=None, start_on_re
 
         while True:
             now = clock.now_ms()
-            pattern = tuple(pin.value() for pin in pins)
+            pattern = read_drive_pattern(pins, drive)
             front_left, front_right, left, right = pattern
             mode = stage
             if stage == "PICKUP_SPUR" and action is None and (front_left or front_right):
@@ -785,14 +795,26 @@ class DifferentialDrive:
         self._right = right
         self._left_sign = left_forward_sign
         self._right_sign = right_forward_sign
+        self.wheel_duties = (0, 0)
 
     def write(self, left, right):
         for command in (left, right):
             if type(command) not in (int, float) or not -1 <= command <= 1:
                 raise ValueError("motor commands must be finite numbers in -1..1")
+        if left * right < 0:
+            left = PHYSICAL_PIVOT_DUTY if left > 0 else -PHYSICAL_PIVOT_DUTY
+            right = -left
+        elif left < 0 and right < 0:
+            left = right = -STRAIGHT_REVERSE_DUTY
+        else:
+            if left > 0:
+                left = min(1.0, left + FORWARD_DUTY_BOOST)
+            if right > 0:
+                right = min(1.0, right + FORWARD_DUTY_BOOST)
         try:
             self._left.write(left * self._left_sign)
             self._right.write(right * self._right_sign)
+            self.wheel_duties = (left, right)
         except BaseException:
             # A failed write may already have changed the motor output.
             try:
@@ -812,12 +834,17 @@ class DifferentialDrive:
                 pass
             raise
         self._right.write(0)
+        self.wheel_duties = (0, 0)
 
 # Unmodified support definitions from line_test_1116/line_test_hardware.example.py
 
 DRIVE_MOTORS = ((7, 6, -1), (4, 5, 1))
 
 DRIVE_PWM_HZ = 1000
+
+def read_drive_pattern(pins, drive):
+    return tuple(pin.value() for pin in pins)
+
 
 def build_drive(Pin, PWM, *, motor_config=DRIVE_MOTORS):
     """Create a drive with both PWM outputs at zero."""
@@ -875,23 +902,15 @@ class _BayLinkPivot:
 
     def step(self, drive, clock, now, pattern, output):
         result = self.pivot.step(drive, clock, now, pattern, output)
-        if result is not None and result != "DONE":
+        if result != "DONE":
+            self.samples = 0
             return result
         eligible = pattern[:2] == (1, 1) and (
             not self.require_clear_sides or pattern[2:] == (0, 0))
-        if result == "DONE" and eligible:
-            drive.stop()
-            self.samples += 1
-            return "DONE" if self.samples >= BAY_LINK_CONFIRMATIONS else None
-        self.samples = 0
-        if result == "DONE":
-            # The inherited near-pair detector may accept a single live front,
-            # or a crossing with side lights. Continue the same turn until this
-            # connector's live signature is confirmed or its timeout expires.
-            if self.pivot.side == "LEFT":
-                drive.write(-PIVOT_DUTY, PIVOT_DUTY)
-            else:
-                drive.write(PIVOT_DUTY, -PIVOT_DUTY)
+        self.samples = self.samples + 1 if eligible else 0
+        if self.samples >= TURN_FRONT_PAIR_CONFIRMATIONS:
+            return "DONE"
+        self.pivot._spin(drive)
         return None
 
 
@@ -925,6 +944,7 @@ class _BayLink:
         self.first_side = first_side
         self.second_side = "RIGHT" if first_side == "LEFT" else "LEFT"
         self.phase = "REVERSE"
+        self.reverse_pause_ms = PIVOT_STOP_MS
         self.started = now
         self.samples = 0
         self.pivot = None
@@ -933,9 +953,9 @@ class _BayLink:
     def step(self, drive, clock, now, pattern, output):
         elapsed = clock.diff_ms(now, self.started)
         if self.phase == "REVERSE":
-            if elapsed < PIVOT_STOP_MS:
+            if elapsed < self.reverse_pause_ms:
                 drive.stop()
-            elif elapsed < PIVOT_STOP_MS + self.reverse_ms:
+            elif elapsed < self.reverse_pause_ms + self.reverse_ms:
                 drive.write(-BAY_LINK_REVERSE_DUTY, -BAY_LINK_REVERSE_DUTY)
             else:
                 drive.stop()
@@ -1009,17 +1029,18 @@ class _BayLink:
 FIRST_COMPETITION_REVISION = "first-competition-v2-bay-links"
 # Provisional, user-approved reset strategy: turn towards the ramp, then reverse
 # slowly to the all-HIGH starting pose. These are not measured vehicle settings.
-HOME_RESET_REVERSE_DUTY = 0.30
+HOME_RESET_REVERSE_DUTY = REVERSE_DUTY
 HOME_RESET_TIMEOUT_MS = 4000
 HOME_RESET_CONFIRMATIONS = MARKER_CONFIRMATIONS
 HOME_RESET_AXLE_MS = AXLE_ALIGN_MS
 
 
 class _HomeReset:
-    """Use the original pivot, then reverse until stable 1111; timeout stops."""
+    """Confirm the pivot towards the ramp and optionally reverse to stable 1111."""
 
-    def __init__(self, side, now):
+    def __init__(self, side, now, reverse_to_start=True):
         self.pivot = _Pivot(side, now, axle_ms=HOME_RESET_AXLE_MS)
+        self.reverse_to_start = reverse_to_start
         self.started = None
         self.samples = 0
         self.label = "HOME RESET PIVOT " + side
@@ -1030,9 +1051,11 @@ class _HomeReset:
             if result != "DONE":
                 return result
             drive.stop()
+            if not self.reverse_to_start:
+                return "DONE"
             self.started = now
             self.label = "HOME RESET REVERSE TO 1111"
-            output("Facing ramp: reverse slowly to stable 1111 before the next round")
+            output("Facing ramp: reverse to stable 1111 before the next round")
         if clock.diff_ms(now, self.started) >= HOME_RESET_TIMEOUT_MS:
             return "Home reset timed out before stable 1111; stopped"
         if pattern == (1, 1, 1, 1):
@@ -1158,6 +1181,23 @@ class CompetitionMission:
             self.stop("Competition error; stopped")
             raise
 
+    def _finish_mission(self):
+        self.route_complete = True
+        return self.stop("All four Competition routes complete; stopped")
+
+    def _make_home_reset(self, now):
+        # A routes finish eastbound and B routes westbound in the fixed test plan.
+        return _HomeReset("LEFT" if self.round_index < 2 else "RIGHT", now)
+
+    def _after_home_reset(self, pattern, now):
+        self.reset = None
+        self.drive.stop()
+        self.gripper.open()
+        _tilt(self.gripper, "tilt_down")
+        self.prepared_at = now
+        self.state = "PREPARE_NEXT"
+        self.output("Start pose confirmed: opening and tilting down; stopped for %d ms" % GRIPPER_WAIT_MS)
+
     def _step(self, pattern):
         if self.terminal is not None:
             self.drive.stop()
@@ -1177,25 +1217,15 @@ class CompetitionMission:
             self.completed_rounds += 1
             self.output("ROUND %d/4 route complete (not grip/release verification)" % self.completed_rounds)
             if self.completed_rounds == 4:
-                self.route_complete = True
-                return self.stop("All four Competition routes complete; stopped")
-            # A routes finish eastbound: LEFT points north. B lower finishes
-            # westbound: RIGHT points north. The individual test logic is unchanged.
-            side = "LEFT" if self.round_index < 2 else "RIGHT"
-            self.reset = _HomeReset(side, now)
+                return self._finish_mission()
+            self.reset = self._make_home_reset(now)
             self.state = "RESET_HOME"
             self.drive.stop()
         elif self.state == "RESET_HOME":
             result = self.reset.step(self.drive, self.clock, now, pattern, self.output)
             if result == "DONE":
-                self.reset = None
-                self.drive.stop()
-                self.gripper.open()
-                _tilt(self.gripper, "tilt_down")
-                self.prepared_at = now
-                self.state = "PREPARE_NEXT"
-                self.output("Start pose confirmed: opening and tilting down; stopped for %d ms" % GRIPPER_WAIT_MS)
-            elif result is not None:
+                return self._after_home_reset(pattern, now)
+            if result is not None:
                 return self.stop(result)
         elif self.state == "PREPARE_NEXT":
             self.drive.stop()
@@ -1215,7 +1245,7 @@ def run_competition(pins, drive, clock, gripper, output=print, **options):
         result = mission.start(tuple(pin.value() for pin in pins))
         previous = None
         while result is None:
-            pattern = tuple(pin.value() for pin in pins)
+            pattern = read_drive_pattern(pins, drive)
             result = mission.step(pattern)
             feedback = (pattern, mission.stage,
                         mission.action.label if mission.action is not None else "FOLLOW")
@@ -1231,12 +1261,12 @@ def run_competition(pins, drive, clock, gripper, output=print, **options):
 
 
 def board_main():
-    """Run the full route through the same console-start/GP22-stop board entry."""
+    """Wait for GP22, then run the four current routes with Hall sorting."""
     try:
-        from . import route_common
+        from . import polarity_competition
     except ImportError:
-        import route_common
-    route_common.board_main(CompetitionMission, "First competition: Loading 1 -> 2 -> 3 -> 4")
+        import polarity_competition
+    polarity_competition.button_main()
 
 
 if __name__ == "__main__":

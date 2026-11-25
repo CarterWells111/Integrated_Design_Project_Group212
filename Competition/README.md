@@ -2,7 +2,7 @@
 
 Local baseline: remote main `ed9ef20`, fetched on 23 November 2026. Four separate
 route test entries and the combined `first_competition.py` entry are available.
-The combined entry chains Loading 1, 2, 3 and 4 with sensor-confirmed home resets.
+The combined entry sorts by Hall polarity and resets at home between racks.
 The user reported the AL full route working. AU, BL, BU and combined round
 transitions still require physical acceptance of the current local revisions.
 See `../docs/STATUS.md` for the separate Pico syntax/import checks. Publishing
@@ -14,32 +14,29 @@ the code does not establish physical acceptance.
 | --- | --- |
 | `a_lower_test.py` | **Run this file** for the new A1L through A6L test. Console `start` begins one run. |
 | `a_lower_full_test.py` | **Self-contained full AL serial test.** Starts in the box at `1111`, includes the validated rack links, A6L pickup, Loading 1 and home; no on-board project dependencies. |
-| `a_upper_full_test.py` | **Self-contained AU serial test.** A1U..A6U, ramp descent, Loading 2 and home. |
+| `a_upper_full_test.py` | **Self-contained AU Hall test.** GP22 starts the A-upper round with polarity-based pickup and delivery. |
 | `b_lower_full_test.py` | **Self-contained BL serial test.** B1L..B6L, Loading 3 and home. |
-| `b_lower_area_test.py` | **Self-contained BL area-entry test.** Begin before B1L at `1100`; first stable LEFT enters B1L, then B6L pickup, Loading 3 release and home. |
+| `b_lower_area_test.py` | **Self-contained BL area-entry test.** Begin before B1L at `1100`; first stable LEFT enters B1L. Hall polarity selects pickup and loading. |
 | `b_upper_full_test.py` | **Self-contained BU serial test.** B1U..B6U, ramp descent, Loading 4 and home. |
 | `a_upper_test.py` | Run A1U through A6U, descend to the start baseline, then Loading 2 and home. |
 | `b_lower_test.py` | Run B1L through B6L, then Loading 3 and home. |
 | `b_upper_test.py` | Run B1U through B6U, descend to the start baseline, then Loading 4 and home. |
 | `route_common.py` | Shared sequencer and board entry for the three additional tests and the combined entry. Imports the A-lower helpers without running that route. |
 | `field_map.py` | Reusable symbolic topology: all 24 rack locations, four loading areas, three aisles, ramp, box edge and home. Also records the planned round order. No physical dimensions are required. |
-| `first_competition.py` | **Full four-round entry** and the shared action library, renamed from the Competition copy of `slow_line_drive_gripper.py`. The original action/steering/servo/motor definitions remain unchanged; the board entry now runs the combined mission. The original file outside Competition is untouched. |
-| `loading_area_test.py` | **Self-contained AL rack-area test.** Begin at `1100` before A1L; the first stable RIGHT signal enters the rack route. Includes reverse steering and all required definitions; no project files are imported. |
+| `first_competition.py` | **Full four-round GP22 entry** and the shared action library. Runs the Hall-sorting mission from the current route modules. |
+| `polarity_competition.py` | Hall pickup and delivery planning, occupancy tracking and GP22 start/stop for the combined entry. |
+| `loading_area_test.py` | **Self-contained AL rack-area test.** Begin at `1100` before A1L; the first stable RIGHT signal enters the rack route. |
 
 For A lower, copy `a_lower_test.py`, `field_map.py` and
 `first_competition.py` together to the Pico root. For any additional route,
-also copy `route_common.py` and the chosen test entry. Alternatively, copy all
-seven modular files listed above (excluding all self-contained bundles) to the Pico root and run exactly one of the
-four `*_test.py` entries, or `first_competition.py` for all rounds. The test entry files contain their own route
-profile and test parameters; the action implementation stays shared.
-Do not execute `route_common.py`. For the combined run, all seven Python files
-are required together; `first_competition.py` is an entry plus shared definitions,
-not an upload-only standalone bundle. Do not rename the entry to
-`main.py` for now: startup remains deliberate through the console. A desktop
-Python interpreter cannot drive the Pico's `machine` module.
+also copy `route_common.py` and the chosen test entry. For the combined run,
+copy the eight modular Python files to the Pico root. Keep their module names
+and run `first_competition.py`, or use a Pico `main.py` wrapper that calls
+`first_competition.board_main()` to wait for GP22 at power-on. The test entry
+files contain their own route profiles and test settings.
 
-Place the vehicle facing the ramp with all four sensors HIGH. Start the entry
-in the Pico interpreter, then type `start`. The claw opens and tilts down while
+For a standalone console test, place the vehicle facing the ramp with all four
+sensors HIGH. Start the entry in the Pico interpreter, then type `start`. The claw opens and tilts down while
 the wheels remain stopped for the original three seconds. GP22 remains an
 active-low stop input; Ctrl+C also stops. A terminal run never restarts itself.
 A new console `start` creates a new run after the vehicle is deliberately reset
@@ -61,29 +58,55 @@ only a planning layer; every manoeuvre is the existing route code.
   same 0.2 s, then picks up at the first magnet or moves on to the next bay.
 - North goes to a free Loading 1/2 (left), south to a free Loading 3/4 (right).
   A rack's usual loading area is used if it is on that side and free.
+- When B1L carries a south box to Loading 4, the usual southbound re-entry has
+  already passed the branch. Continue to the confirmed right corner, turn left
+  around the outside of the corner and reacquire the aisle heading north. Pass
+  Loading 3 and enter Loading 4 at the second confirmed left branch.
+- A loading area is recorded after the gripper release and exit manoeuvre
+  complete. The mission reports success after all four dropoffs and home returns.
+  If four rounds finish with an unserved area, the console lists it. This entry
+  runs one pickup per rack and the gripper has no independent release feedback.
 - Upper racks turn towards the polarity side at the ramp base (existing outer-aisle
   path). A lower-rack box for the other side is carried to its aisle corner, pivots
   along the bottom line through home, and enters the other aisle with the existing
   outer-corner and loading stages.
 - Between rounds the home reset turns from the side the round actually finished on.
-- The gripper opens to 175 degrees (`POLARITY_GRIPPER_OPEN_DEG`), as in the routes; 170 and 173 were too wide.
-- After a dropoff, the pivot back onto the main line keeps turning 150 ms after finding
-  it (`DROPOFF_EXIT_EXTRA_MS`); it stopped short on 25 November.
+  After A lower, follow the ramp heading for five seconds before accepting a row.
+  Turn left into A1U at the first fresh confirmed left branch after the lock.
+  A crossing held through the deadline must clear before another can count.
+- The gripper opens to 180 degrees (`POLARITY_GRIPPER_OPEN_DEG`), as in the route tests.
+- After release, both wheels reverse straight at 60%.
+  Either side sensor can confirm the main line. Pivot in place and drive forward
+  on front-line reacquisition. Loading 1/2 turn right, and Loading 3/4 turn left
+  to face home on the mirrored aisle.
 - The 180-degree turns get 12 s (`POLARITY_TURN_180_TIMEOUT_MS`) instead of 8 s; with a
   box the pickup turn timed out partway round on 25 November.
 - Upper racks climb the ramp at 0.80 (`POLARITY_RAMP_DUTY`); 0.60 stalled at the foot.
-- Upper-rack pivots use 0.65 (`POLARITY_UPPER_PIVOT_DUTY`); 0.50 stalled turning into A1U.
+- All in-place turns, including loaded 180-degree turns and line recovery,
+  use 60% duty on each wheel in opposite directions. Startup, connector and
+  loaded turns continue spinning through two consecutive both-front samples.
+- Forward travel in the pickup area receives five extra duty percentage points.
+  All double-wheel reverses command 61% on each wheel for every front sensor pattern.
+  At A1L, the loaded turn finishes on the first confirmed front pair after both fronts clear the starting line.
+  Loaded A-upper pickups reverse to either side marker. Stop to confirm it, advance 600 ms, then pivot left onto the descent line. The reverse timeout is four seconds. B upper uses a 1,000 ms loaded reverse and lower racks use 1,700 ms.
+  For forward motion, final motor output adds one duty point equally on both sides to nonzero magnitudes, capped at 100%.
+  Once spinning, the wheels keep the same commands while confirming front-pair contacts.
 - After an upper-rack pickup, the pivot out of the bay turns 150 ms past the line
   (`UPPER_PICKUP_EXIT_EXTRA_MS`); it stopped short on 25 November.
 - `button_main()` runs the mission from the GP22 button (pin 29 to GND pin 28): press and
-  release to start from `1111`, press to stop, press again to start a new run. A
-  one-line `main.py` calling `polarity_competition.button_main()` runs it at power-on.
-- A lower runs through the shared `RouteController` here, not its own validated
-  controller; this has not yet been run on the vehicle.
+  release to start from `1111`, press to stop. A new run requires a fresh press
+  and release from the start pose. Idle, press and release each require 50 ms
+  of steady input. A lower uses the same shared Hall route as the A-lower-only
+  firmware tested on the vehicle.
+- The GP22 run buffers its latest 96 trace messages in RAM. Wheel and sensor
+  samples are recorded every 100 ms, at action changes and at completion.
+  After stopping the wheels, the program saves the trace to `last_route.log`
+  on the Pico. A power interruption during the run can leave the previous trace
+  in that file.
 
 Upload `polarity_competition.py` with the seven modular files (`first_competition.py`,
 `a_lower_test.py`, `a_upper_test.py`, `b_lower_test.py`, `b_upper_test.py`,
-`route_common.py`, `field_map.py`), run it and type `start`.
+`route_common.py`, `field_map.py`). Run `first_competition.py` to wait for GP22.
 Desktop checks: `python -B -m unittest discover -s tests -p test_polarity_competition.py -v`.
 
 ## Testing the three mirrored routes (25 November)
@@ -93,33 +116,35 @@ existing serial connection. No project dependency upload is required.
 
 | File | Route | Connector turns | Pickup-return turn onto aisle |
 | --- | --- | --- | --- |
-| `a_upper_full_test.py` | A1U..A6U -> down ramp -> Loading 2 -> home | RIGHT, then LEFT | RIGHT |
+| `a_upper_full_test.py` | A1U..A6U -> down ramp -> polarity-selected loading area -> home | RIGHT, then LEFT | LEFT after backing to a side marker |
 | `b_lower_full_test.py` | B1L..B6L -> Loading 3 -> home | RIGHT, then LEFT | RIGHT |
 | `b_upper_full_test.py` | B1U..B6U -> down ramp -> Loading 4 -> home | LEFT, then RIGHT | LEFT |
 
-For every route, begin facing the ramp inside the start box at `1111` and type
-`start`. Reset the vehicle to that pose before testing another file. AU and BU
-go straight through the box-exit sequence before counting upper rows; BL mirrors
-AL's 600 ms forward approach and initial turn. BL's approach timer starts on its
-first powered straight command, so a delayed first control tick or console output
-cannot consume that travel interval. It drives both wheels forward for the full
-600 ms, then begins the original stopped pause and RIGHT pivot. The default selected pickup is
-bay 6 on each route. GP22 or Ctrl+C stops; no file writes or reboot are performed
-by these serial entries.
+Begin facing the ramp inside the start box at `1111`. In the AU full test,
+press and release GP22 with magnets away from the sensor for Hall calibration.
+After the five-second ramp lock, the first fresh left row selects A1U. The
+test uses the joint mission's Hall probe and destination selection. Press GP22
+to stop. The run writes its Hall summary and recent wheel commands to
+`last_route.log` after stopping.
 
-All three now inherit the validated AL reverse steering, 2,700 ms connector
-reverse, progressive 1,200..1,600 ms advance, front-only quarter-turn alignment,
-short-spur end confirmation, stopped final pickup, profile-configured pickup return
+For the BL and BU full tests, type `start`; each selects bay 6 by default.
+BU follows the box-exit sequence before counting upper rows. BL mirrors
+AL's 600 ms forward approach and initial turn, timed from the first powered
+straight command. Reset to the start pose before the next test.
+
+All three inherit the AL 1,800 ms connector
+reverse, fixed 800 ms advance, front-only quarter-turn alignment,
+guarded spur-end confirmation, stopped final pickup, profile-configured pickup return
 and fresh side-triggered aisle re-entry. Physical turn directions are reflected
 by the rack/level geometry. Upper box-edge/ramp descent and the distinct Loading
-2/3/4 paths remain profile-specific. Initial opening is 175 degrees; wheel output
+2/3/4 paths remain profile-specific. Initial opening is 180 degrees; wheel output
 logs show signed physical commands. Shared tuning remains under `AL_BAY_LINK_*`
 and `AL_PICKUP_TURN_*` in `a_lower_test.py`; these settings now serve all four
 profiles despite their original AL prefix. The original core defaults are not
 mutated. BL now uses `PICKUP_TURN_CONTACTS = 3` in `b_lower_test.py`; AL, AU and
 BU retain four. Both BL serial entries apply the same per-instance setting,
 without changing the shared default. The three-route console revision is
-`competition-routes-v7-bl-unlimited-trim`.
+`competition-routes-v9-spur-end-guard`.
 
 Rebuild or verify these bundles with:
 
@@ -131,7 +156,7 @@ python -B -m unittest discover -s tests -p test_competition_ported_routes.py -v
 
 On 25 November all 372 desktop tests passed. Nine port checks exercise
 modular and bundled routes, short segments at every bay, upper box/ramp markers,
-Loading 2/3/4 and home, mirror directions, reverse correction, each route's front-contact target
+Loading 2/3/4 and home, mirror directions, straight reverse, each route's front-contact target
 despite side interference, missing-contact stop, import safety and tick wraparound.
 Two of these checks cover a two-second delay before BL's first motor update,
 exact 600 ms powered approach, mirrored RIGHT output, tick wraparound and a
@@ -144,36 +169,47 @@ Open `b_lower_area_test.py`, use **MicroPico Run** and type `start`. Begin on th
 right lower main aisle before B1L, facing north, with only the two fronts HIGH
 (`1100`). The first stable LEFT signal enters B1L, without the box departure,
 initial RIGHT turn or initial three-branch count. This entry mirrors the AL
-`loading_area_test.py` pose and uses the complete existing BL controller afterwards.
+`loading_area_test.py` pose and uses the shared A lower rack-link logic with
+the turns mirrored for B lower.
 
-It scans B1L..B6L using corrected reverses (2,700 ms except B5L->B6L at 2,800 ms) and progressive
-1,200..1,600 ms advances with RIGHT/LEFT connector pivots. At the short B6L end,
-stop and close, wait three seconds, reverse, complete three front contacts while
-ignoring sides, then drive forward. A new side crossing starts RIGHT onto the
+The five links between B1L and B6L use the following sequence.
+
+1. Reverse for 1,800 ms with both wheels at 61%.
+2. Pivot RIGHT in place until the front pair is reacquired and confirmed HIGH for two samples. Side lights are ignored.
+3. Drive straight for 800 ms on each link from B1L through B6L. The lights do not affect this crossing.
+4. Pivot LEFT in place and reacquire a confirmed front pair. Then begin following the next spur.
+
+The area entry uses the same GP26 Hall sensor and pickup decision as
+`polarity_competition.py`. Keep boxes away from the sensor at startup to measure
+the no-magnet baseline. At each bay end the robot drives forward for 200 ms,
+stops for 100 ms to settle and read the sensor, then backs up for 200 ms.
+An empty bay is skipped. The first magnet with a free
+destination is picked up. South normally uses Loading 3 in the same aisle. North
+uses Loading 1 or 2, following the polarity mission's corner and bottom-line
+crossing triggers.
+
+At the selected bay, stop and close the gripper, wait two seconds, then reverse
+straight at 60%. The in-place pickup turn uses only the front
+pair and follows the A lower four-contact rule. The left wheel is commanded at
+-60% duty and the right wheel at +60% duty until the fourth confirmed front-pair
+HIGH, which starts forward travel out of the spur. Each HIGH requires two
+consecutive samples, and both fronts must stay LOW for at least 100 ms between
+contacts. The pivot continues while confirming contacts and stops if the turn
+times out or the operator requests stop.
+A new side crossing starts RIGHT onto the
 main aisle; the first return branch has already been passed during re-entry,
-so count six new RIGHT branches to Loading 3 and enter with a RIGHT
-pivot, release, reverse/square up, exit LEFT and return home. LEFT-only branch
-signals cannot select this unloading destination. `B5_LINK_REVERSE_MS = 2800`
-and `UNLOAD_SIDE = "RIGHT"` in `b_lower_test.py` configure these BL-specific
-choices. The right sensor can stop its own wheel independently during reverse
-alignment; both side confirmations are still required before the exit pivot.
+so a B6L pickup for Loading 3 counts six new RIGHT branches and enters with a RIGHT
+pivot, then releases, reverses, exits LEFT and returns home. LEFT-only branch
+signals cannot select this unloading destination. `UNLOAD_SIDE = "RIGHT"` in
+`b_lower_test.py` sets this branch direction. Both wheels reverse at 60%
+until a side sensor confirms the main line.
 `UNLOAD_BRANCH_ADJUSTMENT = -1` records the already-passed branch without
 changing the symbolic map's original branch count.
 
-Each BL connector now adds one final alignment step: after RIGHT pivot, timed
-advance and LEFT pivot to the confirmed front pair, trim RIGHT slowly until
-FL=1/FR=0 is observed for three consecutive samples. Side lights are ignored.
-`BAY_ENTRY_TRIM_DUTY = 0.35` commands physical left +35% / right -35%.
-`BAY_ENTRY_TRIM_TIMEOUT_MS = None` disables the time limit for this trim step:
-continue until the target or an operator stop. Stop while
-confirming the target, then advance the bay index and resume normal straight
-correction. Preserve the preceding observed front-pair alignment so a short
-next spur still has valid end evidence. Without target feedback the trim keeps
-running and the bay index stays pending; GP22/Ctrl+C still stop it. This extra
-trim is BL-only; pickup turns and other profiles retain
-their previous behaviour.
+The area, full and modular BL entries advance the bay index when the LEFT pivot
+confirms the front pair. Missing link feedback times out.
 GP22/Ctrl+C stop; another run requires a deliberate new start. No project files
-need to be uploaded. The console revision ends in `first-left-area-entry`.
+need to be uploaded. The area console revision ends in `first-left-area-hall-approach`.
 
 `tools.build_competition_routes` now rebuilds/checks this entry along with the
 three full-route bundles. All 372 desktop tests passed, including five BL area
@@ -182,26 +218,12 @@ filtering, invalid/missing entry feedback and a latched stop during claw close.
 The existing fresh-interpreter import check also includes this bundle. Framework
 simulation, all six generated-source checks and diff checks passed. The new BL
 area entry still needs vehicle testing; no upload or remote update was performed.
-For the preceding B5/right-unload refinement, only 16 affected tests were run and
-passed (seven BL-area and nine mirrored-route checks); the complete suite was
-not rerun. They include exact B5 reverse duration, isolation from other bays/routes,
-right-branch selection, actual OPEN/DOWN sequence, mirrored reverse wheel stops,
-LEFT exit and home return. All generated-source checks and diff checks passed.
-For the latest six-branch/entry-trim change, 19 affected checks passed (ten BL-area
-and nine mirrored-route checks), including exact trim target/filtering, slow
-RIGHT wheel outputs, timeout/stop, retained short-spur evidence, effective sixth
-RIGHT selection and complete release/home replays. The full suite was not rerun.
-
-The subsequent 35%-power/no-timeout refinement passed 11 BL-area checks,
-including continuous trim beyond the ordinary stage deadline, target completion
-after that delay and latched operator stop. Generated-source and diff checks
-passed; the full suite was not rerun.
 
 ## Full AL serial test with validated rack links
 
 The user reported the standalone rack-area manoeuvres working on the vehicle.
-They are now part of `a_lower_test.py`, including corrected 2,700 ms reverses,
-LEFT alignment, progressive 1,200/1,300/1,400/1,500/1,600 ms advances and in-place
+They are now part of `a_lower_test.py`, including corrected 1,800 ms reverses,
+LEFT alignment, fixed 800 ms advances and in-place
 RIGHT turns on confirmed front-pair reacquisition. The standalone area test uses
 the same implementation. All four routes now share these manoeuvres; no global
 core settings are changed.
@@ -215,7 +237,7 @@ releases at Loading 1 and returns to the original finish marker. GP22 or Ctrl+C
 stops. This bundle contains its dependencies and does not write files to the Pico.
 The modular `a_lower_test.py` remains available when its current dependencies are
 on the board. The console full-route revision is
-`competition-a-lower-v9-fourth-turn-side-exit`.
+`competition-a-lower-v10-spur-end-guard`.
 
 On 25 November the user confirmed the independent four-contact pickup turn and
 side-triggered return segment working. The full AL bundle uses the same controller
@@ -230,20 +252,20 @@ A1L..A5L start the next corrected-reverse connector; A6L selects its pickup.
 Live front-pair HIGH while following also supplies this evidence. A transition
 without confirmed line evidence retains the previous minimum-time recovery gate.
 The selected A6L pickup closes while stopped immediately, without the former
-300 ms forward approach, waits the original three seconds and starts the existing
+300 ms forward approach, waits two seconds and starts the existing
 reverse/180-degree departure. Brief front flicker resets the end confirmation;
 ordinary main-aisle line-loss protection remains enabled.
 
-After a selected AL pickup, the original reverse duration/power is retained.
+After a selected AL pickup, reverse for 1,700 ms at 61% duty on both wheels.
 The following mirrored in-place turn reads only the front pair: confirmed
 HIGH -> both LOW -> HIGH -> both LOW -> HIGH -> both LOW -> HIGH. Each HIGH
-requires `AL_PICKUP_TURN_CONFIRMATIONS = 3` consecutive live both-front readings;
+requires `TURN_FRONT_PAIR_CONFIRMATIONS = 2` consecutive live both-front readings;
 each separating LOW must last the existing `PIVOT_DARK_MS`. The first HIGH may
 be the line visible when rotation begins. Side inputs never affect this action.
-The original stopped pause, minimum turn time, timeout and pivot power remain.
+The pause before spinning, minimum turn time and timeout still apply.
 There is no late two-contact shortcut or 400 ms line-contact merge in this AL
-pickup turn. It continues through contacts 1/4, 2/4 and 3/4, holds the fourth
-pair while confirming, then resumes forward steering on the return spur.
+pickup turn. It keeps spinning through the fourth pair confirmation, then
+resumes forward steering on the return spur.
 Contact 4/4 ends rotation; it does not initiate the main-aisle LEFT turn.
 Afterwards, ignore side inputs held over from rotation until both sides clear.
 New left/right observations within the existing side-pair window identify the
@@ -265,7 +287,7 @@ Type `start` in the console when ready; `q` exits the prompt.
 Place the vehicle on the left lower main aisle just before A1L, facing north,
 with only the front pair HIGH (`1100`). This starting pose is different from the
 normal box/ramp-facing test. After the existing stopped claw preparation at
-175 degrees, follow straight. The first RIGHT HIGH signal, confirmed across
+180 degrees, follow straight. The first RIGHT HIGH signal, confirmed across
 three samples, selects the A1L right turn; left-side input does not veto it.
 There is no box departure, initial left turn or three-branch count in this test.
 
@@ -275,19 +297,11 @@ the existing home marker. Sensor pins, turn guards, the final 180-degree action,
 gripper timing and stop inputs come from the current Competition sources.
 GP22 and Ctrl+C stop; another run requires a deliberate new start and known pose.
 
-Reverse steering is enabled in AL and this standalone test through a physical-drive
-wrapper, including connector reverses, the final pickup reverse and unloading
-reverse. It uses the existing front error, ramp, fade and bay correction limit.
-With forward correction `L = d + s, R = d - s`, reverse uses
-`L = -d + s, R = -d - s`, reversing the bias of wheel-power magnitudes.
-For example, a right-only front reading increases the right wheel's reverse
-magnitude and reduces the left's. Both commands remain non-positive. Pivot and
-forward commands pass through; a wheel deliberately stopped during unloading
-stays stopped. Runtime output includes signed physical left/right commands.
-The reverse correction direction and gain still need a chassis check.
+AL and its standalone test drive both wheels at 60% during straight reverse.
+Runtime output includes signed physical left and right commands.
 
-In this standalone test, each adjacent-bay connector reverses for 2,700 ms with
-reverse steering active, then starts its first pivot without waiting for a
+In this standalone test, each adjacent-bay connector reverses for 1,800 ms,
+then starts its first pivot without waiting for a
 stable front pair. Dark or flickering front readings cannot block that transition.
 The existing stopped pause is separate from the 2.7 seconds of reverse drive.
 After each LEFT pivot confirms both fronts HIGH, drive forward for the current
@@ -297,19 +311,16 @@ confirm the front pair HIGH again after the existing minimum turn guard. Side
 readings do not veto completion. Resume the original straight correction on the
 next spur until its front-pair line-end detection. This repeats for all five
 adjacent-spur links; the final pickup/delivery/home actions remain unchanged.
-The five link durations are A1L->A2L 1,200 ms, A2L->A3L 1,300 ms,
-A3L->A4L 1,400 ms, A4L->A5L 1,500 ms and A5L->A6L 1,600 ms.
-`AL_BAY_LINK_FORWARD_MS = 1200` is the first duration and
-`AL_BAY_LINK_FORWARD_STEP_MS = 100` is the per-link increment in `a_lower_test.py`.
-`AL_BAY_LINK_REVERSE_MS = 2700` sets the corrected reverse duration.
-Each action captures its own duration; a fresh run starts at 1,200 ms.
+All five links use `AL_BAY_LINK_FORWARD_MS = 800` from `a_lower_test.py`.
+`AL_BAY_LINK_REVERSE_MS = 1800` sets the straight reverse duration.
+Each action captures its own duration; a fresh run starts at 800 ms.
 The console logs the link number and duration before reversing.
 AL's `_bay_link` passes its policy directly to the shared action; the other three
 route entries now inherit it. The area-test console revision is
-`loading-area-single-v9-fourth-turn-side-exit`.
+`loading-area-single-v10-spur-end-guard`.
 
-This area-entry bundle includes the latest short-A6L fix and the entire return
-sequence: confirmed front-pair LOW at A6L, stopped CLOSE with the three-second
+This area-entry bundle includes the guarded A6L approach and the entire return
+sequence: confirmed front-pair LOW at A6L, stopped CLOSE with the two-second
 wait, original reverse/180-degree departure, main-aisle return, Loading 1 release
 and the home marker. It does not finish at A6L or at the main aisle. The startup
 log identifies the selected test pickup; no magnetic or secured-grip feedback
@@ -331,10 +342,10 @@ the complete route, tick wraparound, entry filtering/timeouts, reverse-power
 direction/fade/clamping, unchanged pivots and wheel stops, stop latching, invalid
 input, import safety without project dependencies and deterministic rebuilding.
 The timed connector checks cover absent/flickering front readings, continued
-reverse correction, exact durations, a right pivot with no forward approach,
+straight reverse, exact durations, a right pivot with no forward approach,
 departure/reacquisition despite side interference, tick wraparound and latched stops.
-All five progressive advance boundaries, duration validation and a fresh-run
-reset to 1,200 ms are covered.
+All five fixed-duration advance boundaries, duration validation and a fresh-run
+reset to 800 ms are covered.
 Nine integration checks additionally cover the full AL bundle, full/area
 wheel-command equivalence, stops and servo faults, isolation of other routes,
 short A6L line-end pickup and flicker/side interference.
@@ -355,14 +366,14 @@ pair after reversing. This revised file has not been uploaded or physically test
 
 ## Combined first competition
 
-Run `first_competition.py` and type `start` once. The order is:
-
-1. A lower -> Loading 1 -> home marker.
-2. Reorient LEFT towards the ramp, reverse to stable `1111`, open and tilt down
-   for the original stopped three-second preparation, then run A upper -> Loading 2.
-3. Repeat the LEFT home reset, then run B lower -> Loading 3.
-4. Reorient RIGHT towards the ramp and confirm the start pose, then run B upper
-   -> Loading 4 -> home marker and stop. No automatic restart follows completion.
+Run `first_competition.py`, position the vehicle facing the ramp at `1111`,
+then press and release GP22 once. The rack order is A lower, A upper, B lower,
+then B upper. Each round selects a free loading area by polarity and returns
+home. Between rounds, turn towards the ramp from the side just travelled.
+Drive straight into the A upper approach after the first turn. After the later
+turns, reverse to stable `1111` and complete the stopped three-second preparation.
+After B upper comes home, the mission stops and reports whether all four
+loading areas have a completed dropoff sequence.
 
 Each completed route explicitly sets `route_complete`. Printed messages and a
 stopped controller do not grant permission to start another round. Any route,
@@ -372,7 +383,7 @@ route execution, not secured packages, verified releases or official points.
 
 | Home reset setting in `first_competition.py` | Default |
 | --- | --- |
-| `HOME_RESET_REVERSE_DUTY` | 0.30, provisional low-speed reverse |
+| `HOME_RESET_REVERSE_DUTY` | 0.60, shared reverse duty |
 | `HOME_RESET_TIMEOUT_MS` | 4,000 ms after the pivot to find the start pose |
 | `HOME_RESET_CONFIRMATIONS` | 3 consecutive all-HIGH readings |
 | `HOME_RESET_AXLE_MS` | Existing `AXLE_ALIGN_MS` before the original pivot |
@@ -384,12 +395,11 @@ back through the target. If the pose disappears during preparation, stop rather
 than starting the next round. These reset settings and marker assumptions need
 vehicle calibration; a timeout does not establish a heading or a starting pose.
 
-The four route modules remain the source of each route's behaviour and default
-test-pickup setting. `CompetitionMission` imports their controllers directly;
-it does not carry another copied set of route or steering code. Future fixes to
-the separate tests therefore feed the combined entry. Re-run the full mission
-replay after each validated change. Programmatic callers can pass a detector or
-four `test_pickup_bays` overrides to `CompetitionMission` / `run_competition`.
+The combined entry uses `PolarityMission` with the shared A lower controller
+and the current A upper, B lower and B upper profiles. Re-run the four-round
+replay after a route change. The programmatic fixed-route test harness accepts
+a detector or four `test_pickup_bays` overrides through `CompetitionMission`
+or `run_competition`.
 
 ## Current physical route
 
@@ -399,7 +409,7 @@ black is 0. The front-right sensor is GP19, not a rear sensor.
 1. Begin at `1111`, facing the ramp. After the existing gripper preparation,
    drive straight for `START_FORWARD_MS = 600` in `a_lower_test.py`, then pivot
    LEFT without another axle approach. Pivot timers start after the forward drive.
-   Require an observed `0000`, then both front sensors HIGH for three consecutive
+   Require an observed `0000`, then both front sensors HIGH for two consecutive
    samples before driving west. Side inputs are ignored at this AL start turn;
    `1100`, `1101`, `1110` and `1111` are all accepted. The original pivot minimum,
    pause and timeout still apply. B lower mirrors this front-only startup.
@@ -411,21 +421,22 @@ black is 0. The front-right sensor is GP19, not a rear sensor.
 3. At the first corner, both front sensors must be LOW and only the right side
    HIGH for five samples. Pivot RIGHT onto the left lower aisle, heading north.
 4. Count stable RIGHT branches: Loading 2 is 1, Loading 1 is 2, A1L is 3.
-   Pivot RIGHT into A1L. Follow its line until both front sensors are LOW, after
-   confirmed entry/front-pair evidence and consecutive end confirmations.
-5. Use the validated adjacent-spur connector: reverse for 2,700 ms with front
-   correction, pivot LEFT without a reverse-end front-pair gate, then advance
-   for 1,200 ms after confirmed front-pair HIGH. Stop and pivot RIGHT in place
+   Pivot RIGHT into A1L and begin following the spur after alignment. A fresh
+   loss of both front sensors can mark the end after the visible-line checks below.
+5. Use the adjacent-spur connector. Reverse for 1,800 ms with both wheels at 61%,
+   pivot RIGHT without a reverse-end front-pair gate, then advance
+   for 800 ms after confirmed front-pair HIGH. Stop and pivot LEFT in place
    until the front pair reacquires the line after the original turn guards.
    Both pivots ignore side interference. This enters A2L without returning to
-   the main aisle. Later advances are 1,300/1,400/1,500/1,600 ms for A3L..A6L;
+   the main aisle. Later links turn LEFT then RIGHT and advance for
+   800 ms each for A3L..A6L;
    no all-dark advance gate is used. No claw close is
    commanded at the first five empty test bays.
-6. Enter A6L in the same way. After confirmed entry alignment, both fronts LOW
-   for three samples define its end without an 800 ms on-line prerequisite.
+6. Enter A6L in the same way. After confirming forward line travel, a fresh loss of both
+   front inputs must last for three consecutive samples to confirm the end.
    Stop, close the claw without an extra forward approach and keep the wheels
-   stopped for the existing 3,000 ms wait.
-   Then use the original 1,600 ms reverse and the mirrored front-only
+   stopped for the 2,000 ms close wait.
+   Then reverse for 1,700 ms and use the mirrored front-only
    four-contact front-only return turn described above.
    Tilt up only after the turn is complete. These are commanded actions;
    no sensor establishes a secure grip.
@@ -434,7 +445,7 @@ black is 0. The front-right sensor is GP19, not a rear sensor.
    the main aisle, heading south. Count
    LEFT branches A5L, A4L, A3L, A2L, A1L, Loading 1. Enter Loading 1 on branch 6
    with a LEFT pivot.
-8. Preserve the current dropoff sequence: drive forward 600 ms, stop and tilt
+8. Preserve the current dropoff sequence: drive forward 900 ms, stop and tilt
    down, open after 1,500 ms, then reverse 300 ms after opening. In reverse,
    each wheel stops as its own physical side sensor confirms the main line.
    Pivot RIGHT onto the aisle heading south. The timed open is not release
@@ -457,15 +468,20 @@ manoeuvres. Only the first rack spur is entered by counting main-aisle branches.
 All four routes use the validated per-action settings described below.
 After each unselected bay 1-5, link directly to the next bay at the rack end:
 
-1. After confirmed entry/front-pair evidence, qualify the end from consecutive
-   both-front-LOW samples without requiring 800 ms on-line. Side lights do not veto it.
-2. Use the original stopped pause, then reverse both wheels for **2,700 ms**
-   (BL's B5L->B6L link uses **2,800 ms**)
-   with reverse correction. Begin the first pivot without a reverse-end front gate.
+1. After the entry turn, count time between successive forward-follow samples
+   with at least one front sensor HIGH. Accumulate 800 ms and observe both fronts
+   HIGH together at least once during forward following. Ignore the turn's final
+   reading. Three consecutive both-LOW samples then confirm the spur end. Start
+   counting again at each bay. Early dropouts retain the existing recovery
+   behaviour. The GP22 mission saves one summary per visited bay in
+   `last_route.log`, including whether the probe started and, if sampled,
+   its baseline, voltage and classification.
+2. Use the original stopped pause, then reverse both wheels for **1,800 ms**
+   at 60%. Begin the first pivot without a reverse-end front gate.
 3. Turn towards the next row, using the original pivot's departure, dark guard,
    minimum time and timeout. Ignore both side inputs. Require the live front
    pair HIGH for three consecutive samples; stop while confirming.
-4. Drive forward for **1,200/1,300/1,400/1,500/1,600 ms** on links 1 through 5,
+4. Drive forward for **800 ms** on links 1 through 5,
    regardless of the dark/side pattern. This bounded crossing uses straight commands;
    ordinary line-loss,
    corner detection and front steering do not take over the connector.
@@ -476,16 +492,17 @@ After each unselected bay 1-5, link directly to the next bay at the rack end:
 
 | Rack / level | Direction entering the spur | First connector turn | Second connector turn |
 | --- | --- | --- | --- |
-| A lower | East | LEFT | RIGHT |
+| A lower, all links | East | LEFT | RIGHT |
 | B lower | West | RIGHT | LEFT |
 | A upper | West | RIGHT | LEFT |
 | B upper | East | LEFT | RIGHT |
 
-These physical directions progress north through bays 1-6; A/B labels alone do
-not determine the mirror because the upper bays are approached from the centre.
+Upper bays are approached from the centre, so the rack letter alone does not
+determine the turn directions. The A1L direction change awaits vehicle validation.
+If A6L is empty, reverse straight and start the turnaround to the left.
 At the selected bay 6, close while stopped without the extra forward approach.
-Wait three seconds, then reverse and complete the pickup turn: BL uses three
-confirmed front contacts; AL, AU and BU use four.
+Wait two seconds, then reverse and complete the pickup turn. Modular and full
+BL use three confirmed front contacts. AL, AU, BU and the BL area entry use four.
 Earlier selections keep the previous approach before the same close/return action.
 Drive to the main aisle and
 follow the existing delivery/home route. No magnetic sensor hardware is added.
@@ -495,10 +512,9 @@ its original fallback defaults for callers that do not pass a route policy.
 
 | Parameter | Default |
 | --- | --- |
-| `AL_BAY_LINK_REVERSE_MS` | 2,700 ms of reverse motor output, after the existing pause |
-| `BAY_LINK_REVERSE_DUTY` | Existing reverse duty, 0.50 |
-| `AL_BAY_LINK_FORWARD_MS` | 1,200 ms initial straight gap crossing |
-| `AL_BAY_LINK_FORWARD_STEP_MS` | 100 ms added per link |
+| `AL_BAY_LINK_REVERSE_MS` | 1,800 ms of reverse motor output, after the existing pause |
+| `BAY_LINK_REVERSE_DUTY` | Shared reverse duty, 0.60 |
+| `AL_BAY_LINK_FORWARD_MS` | 800 ms for every straight gap crossing |
 | `AL_PICKUP_TURN_CONTACTS` | 4 front-pair bright segments before straight return |
 | `BAY_LINK_FORWARD_TIMEOUT_MS` | 5,000 ms maximum forward gap crossing |
 | `BAY_LINK_CONFIRMATIONS` | 3 consecutive samples |
@@ -519,8 +535,8 @@ The mirrored connector geometry and 2.7-second reverse need AU/BL/BU vehicle tes
 | `LEG_TIMEOUT_MS` in the entry | 60,000 ms per following stage, provisional. An absent expected event stops; elapsed time never establishes arrival. Original manoeuvre timeouts still bound each action. |
 | `SENSOR_GPIOS` in the preserved support | FL20, FR19, SL21, SR18. |
 | Drive mapping in the support | Left DIR7/PWM6 with powered forward sign `+1`; right DIR4/PWM5 with forward sign `+1`, as in the latest vehicle-tuned entry. No polarity changes. |
-| Servo settings in the support | Claw GP15, open 175 degrees (latest request on 24 November), closed 195 degrees; tilt GP13, down 15 degrees, carry 0 degrees. AL also sets `START_GRIPPER_OPEN_DEG = 175` in its console entry so serial execution uses the new angle even with an older cached support module. |
-| Speed / timing settings in the support | Unchanged: main following 0.85, bay following 0.60, pivot 0.50, reverse 0.50; axle approach, steering ramps, bay extra turn and line-contact turnaround logic retained. |
+| Servo settings in the support | Claw GP15, open 180 degrees, closed 195 degrees; tilt GP13, down 15 degrees, carry 0 degrees. AL also sets `START_GRIPPER_OPEN_DEG = 180` in its console entry so serial execution uses the new angle even with an older cached support module. |
+| Speed / timing settings in the support | Main following 0.85, bay following 0.60, pivot 0.55, reverse 0.60. |
 
 The copied `_Pivot`, `_PivotPlus`, `_Turnaround`, `_BayExit`, `_ForwardThen`,
 `_GripThenMove`, servo and motor support are unmodified. The new controller
@@ -535,7 +551,7 @@ calibration still require physical validation on the A side.
 | Round | Search in ascending order; stop on a selected magnetic box | Destination | Execution status |
 | --- | --- | --- | --- |
 | 1 | A1L through A6L | Loading 1 | Route test implemented; A6L is the explicit test pickup. |
-| 2 | A1U through A6U, using the centre ramp | Loading 2 | Separate test implemented; A6U is the default test pickup. |
+| 2 | A1U through A6U, using the centre ramp | Loading 2 | The modular route test defaults to A6U. The AU full test uses Hall detection and polarity-based delivery. |
 | 3 | B1L through B6L | Loading 3 | Separate test implemented; B6L is the default test pickup. |
 | 4 | B1U through B6U, using the centre ramp | Loading 4 | Separate test implemented; B6U is the default test pickup. |
 
@@ -548,7 +564,7 @@ does not claim to implement or resolve them.
 ## Additional route sequences
 
 The three new entries default to `TEST_PICKUP_BAY = 6`. Bays 1 through 5 are
-visited without closing the claw; bay 6 closes while stopped, waits three seconds,
+visited without closing the claw; bay 6 closes while stopped, waits two seconds,
 reverses, completes its configured pickup turnaround and tilts up (BL three
 contacts, AU/BU four).
 The optional detector interface can choose an earlier bay and stop further
@@ -557,7 +573,7 @@ searching; uncertain readings stop. Test selection is never called Hall evidence
 | Entry | Outbound and search | Return and dropoff |
 | --- | --- | --- |
 | `b_lower_test.py` | From ramp-facing `1111`, drive forward 600 ms, then pivot RIGHT through `0000` to confirmed front-pair HIGH. Ignore the departure crossing; at the right outer corner pivot LEFT north. Count LEFT branches: Loading 3, Loading 4, B1L. Enter B1L on branch 3, then use RIGHT/LEFT direct connectors and a final slow RIGHT trim to FL=1/FR=0 through B6L. | At B6L exit pivot RIGHT south. The first branch is already passed; count six new RIGHT branches and enter Loading 3 RIGHT. After release/reverse, pivot LEFT south; at the home corner pivot RIGHT west. Finish at stable `1101` after a new both-side crossing. |
-| `a_upper_test.py` | Drive north from `1111`. Require sides clear, both sides HIGH at the box exit, then sides clear again before counting. The first fresh LEFT branch is A1U; both sides may be HIGH at this upper row. Enter LEFT, then use RIGHT/LEFT direct connectors through A6U. | At A6U exit turn RIGHT south. Count five upper rows, then the box upper edge; do not turn there. Clear it and observe the next both-side crossing at the start baseline. Turn RIGHT west, then RIGHT north at the left outer corner. Enter Loading 2 on its first RIGHT branch. Release/reverse, pivot RIGHT south, then LEFT east at the home corner. Finish at stable `1110` after a new both-side crossing. |
+| `a_upper_test.py` | Drive north from `1111`. Require sides clear, both sides HIGH at the box exit, then sides clear again before counting. The first fresh LEFT branch is A1U; both sides may be HIGH at this upper row. Enter LEFT, then use RIGHT/LEFT direct connectors through A6U. | After pickup, reverse to the main aisle, advance 600 ms and turn LEFT south. Count five upper rows, then the box upper edge; do not turn there. Clear it and observe the next both-side crossing at the start baseline. Turn RIGHT west, then RIGHT north at the left outer corner. Enter Loading 2 on its first RIGHT branch. Release/reverse, pivot RIGHT south, then LEFT east at the home corner. Finish at stable `1110` after a new both-side crossing. |
 | `b_upper_test.py` | Same box/ramp departure. The first fresh RIGHT branch is B1U. Enter RIGHT, then use LEFT/RIGHT direct connectors through B6U. | At B6U exit turn LEFT south. Count five upper rows, then pass the box upper edge and turn LEFT east only at the next baseline crossing. At the right outer corner pivot LEFT north. Skip Loading 3; enter Loading 4 on the second LEFT branch. Release/reverse, pivot LEFT south, then RIGHT west at the home corner. Finish at stable `1101` after a new both-side crossing. |
 
 If pickup is selected at bay k instead of bay 6, the descending upper-row count

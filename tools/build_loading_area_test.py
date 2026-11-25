@@ -15,7 +15,7 @@ ENTRY = r'''
 FULL_AL_ROUTE = False
 ENTRY_CONFIRMATIONS = MARKER_CONFIRMATIONS
 ENTRY_TIMEOUT_MS = LEG_TIMEOUT_MS
-TEST_REVISION = REVISION if FULL_AL_ROUTE else "loading-area-single-v9-fourth-turn-side-exit"
+TEST_REVISION = REVISION if FULL_AL_ROUTE else "loading-area-single-v10-spur-end-guard"
 ROUTE_LABEL = "A1L..A6L -> Loading 1 -> home"
 AREA_ORIGIN = "first RIGHT entry"
 AREA_START_MESSAGE = "Place before A1L, facing north, with only the fronts HIGH (1100)."
@@ -75,11 +75,11 @@ def run_route(pins, drive, clock, gripper, output=print, **options):
         output(TEST_REVISION + " | FL/FR/SL/SR | signed physical wheel commands")
         previous = None
         while result is None:
-            pattern = tuple(pin.value() for pin in pins)
+            pattern = read_drive_pattern(pins, drive)
             result = controller.step(pattern)
             feedback = (pattern, controller.stage,
                         controller.action.label if controller.action is not None else "FOLLOW",
-                        controller.reverse_drive.last)
+                        getattr(drive, "wheel_duties", controller.reverse_drive.last))
             if feedback != previous:
                 output("FL/FR/SL/SR=%s | %s | %s | Left=%+.3f Right=%+.3f" %
                        ("".join(map(str, pattern)), feedback[1], feedback[2],
@@ -149,12 +149,13 @@ if __name__ == "__main__":
 '''
 
 
-def section(relative_path, exclude=(), strip_relative_import=False):
+def section(relative_path, exclude=(), strip_relative_import=False, include=None):
     source = (ROOT / relative_path).read_text(encoding="utf-8")
     tree = ast.parse(source)
     blocks = []
     names = []
     for node in tree.body:
+        node_names = []
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue
         if isinstance(node, ast.If):  # Never bundle an existing executable entry.
@@ -164,12 +165,15 @@ def section(relative_path, exclude=(), strip_relative_import=False):
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             if node.name in exclude:
                 continue
-            names.append(node.name)
+            node_names.append(node.name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            names.extend(target.id for target in targets if isinstance(target, ast.Name))
+            node_names.extend(target.id for target in targets if isinstance(target, ast.Name))
         elif isinstance(node, ast.Import):
-            names.extend(alias.asname or alias.name.split(".")[0] for alias in node.names)
+            node_names.extend(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        if include is not None and not any(name in include for name in node_names):
+            continue
+        names.extend(node_names)
         blocks.append(ast.get_source_segment(source, node))
     return "\n\n".join(blocks), tuple(dict.fromkeys(names))
 
