@@ -48,6 +48,31 @@ along the baseline, so reset the heading before starting another route.
 The combined entry performs the reset automatically between rounds, using the
 provisional settings below. Stopping the wheels retains the last servo command.
 
+## Polarity competition (25 November)
+
+`polarity_competition.py` is the four-rack mission with magnetic sorting. It adds
+only a planning layer; every manoeuvre is the existing route code.
+
+- DRV5055 Hall sensor on GP26 (ADC0, pin 31). The no-magnet level is measured at
+  start (keep boxes away from the sensor); a rise of 0.1 V or more is north, a fall
+  of 0.1 V or more is south (`HALL_THRESHOLD_V`).
+- Racks run in the usual order (A lower, A upper, B lower, B upper). At each bay end
+  the sensor is read; the robot picks up at the first magnet and skips empty bays.
+- North goes to a free Loading 1/2 (left), south to a free Loading 3/4 (right).
+  A rack's usual loading area is used if it is on that side and free.
+- Upper racks turn towards the polarity side at the ramp base (existing outer-aisle
+  path). A lower-rack box for the other side is carried to its aisle corner, pivots
+  along the bottom line through home, and enters the other aisle with the existing
+  outer-corner and loading stages.
+- Between rounds the home reset turns from the side the round actually finished on.
+- A lower runs through the shared `RouteController` here, not its own validated
+  controller; this has not yet been run on the vehicle.
+
+Upload `polarity_competition.py` with the seven modular files (`first_competition.py`,
+`a_lower_test.py`, `a_upper_test.py`, `b_lower_test.py`, `b_upper_test.py`,
+`route_common.py`, `field_map.py`), run it and type `start`.
+Desktop checks: `python -B -m unittest discover -s tests -p test_polarity_competition.py -v`.
+
 ## Testing the three mirrored routes (25 November)
 
 Open exactly one of the following files and use **MicroPico Run** through the
