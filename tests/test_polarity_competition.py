@@ -1,5 +1,6 @@
 """Polarity planning layer: Hall classification, destination choice, cross-side route."""
 
+import types
 import unittest
 
 from Competition import field_map, polarity_competition as pc, route_common
@@ -25,7 +26,7 @@ class BayHall:
         self.rig, self.bay, self.polarity = rig, bay, polarity
         self.baseline = 1.9
 
-    def classify(self):
+    def classify(self, threshold_v=None):
         if self.rig.controller.bay == self.bay:
             return self.polarity, 1.9 + (0.3 if self.polarity == "N" else -0.3)
         return None, 1.9
@@ -97,6 +98,169 @@ def finish_from_outer_corner(rig):
     return loading_and_home(rig)
 
 
+class GreenLight:
+    def __init__(self, green):
+        self.green = green
+
+    def is_green(self):
+        return self.green
+
+
+class FakeLeds:
+    def __init__(self):
+        self.carrying = None
+        self.is_off = False
+
+    def update(self, carrying):
+        self.carrying, self.is_off = carrying, False
+
+    def off(self):
+        self.is_off = True
+
+
+class FakePin:
+    def __init__(self):
+        self.level = None
+
+    def value(self, level):
+        self.level = level
+
+
+class IndicatorTests(unittest.TestCase):
+    def test_amber_flashes_red_north_green_south(self):
+        clock = types.SimpleNamespace(now=0)
+        clock.now_ms = lambda: clock.now
+        red, green, amber = FakePin(), FakePin(), FakePin()
+        leds = pc.Indicators(red, green, amber, clock)
+        seen = set()
+        for t in range(0, 2000, 100):
+            clock.now = t
+            leds.update(None)
+            seen.add(amber.level)
+        self.assertEqual(seen, {0, 1})
+        self.assertEqual((red.level, green.level), (0, 0))
+        leds.update("N")
+        self.assertEqual((red.level, green.level), (1, 0))
+        leds.update("S")
+        self.assertEqual((red.level, green.level), (0, 1))
+        leds.off()
+        self.assertEqual((red.level, green.level, amber.level), (0, 0, 0))
+
+
+class FakeIrPin:
+    IRQ_FALLING = 2
+
+    def irq(self, trigger, handler):
+        self.handler = handler
+
+
+class TrafficLightTests(unittest.TestCase):
+    def test_green_while_ir_edges_keep_arriving(self):
+        clock = types.SimpleNamespace(now=0)
+        clock.now_ms = lambda: clock.now
+        clock.diff_ms = lambda a, b: a - b
+        pin = FakeIrPin()
+        light = pc.TrafficLight(pin, clock)
+        self.assertFalse(light.is_green())  # Red: no IR yet.
+        pin.handler(pin)
+        self.assertTrue(light.is_green())
+        clock.now = 1000  # ~1 s green-light period: still green.
+        self.assertTrue(light.is_green())
+        pin.handler(pin)
+        clock.now = 1000 + pc.IR_GREEN_HOLD_MS
+        self.assertFalse(light.is_green())  # No IR for the hold time: red.
+
+    def test_upper_round_waits_fixed_time_when_ir_is_off(self):
+        self.assertFalse(pc.USE_IR_TRAFFIC_LIGHT)
+        rig = RouteRig(pc.a_upper_test)
+        mission = pc.PolarityMission(rig, rig, rig, rig.messages.append,
+                                     hall=pc.HallSensor(FakeADC(1.9)), light=GreenLight(True),
+                                     leds=FakeLeds())
+        mission.start((1, 1, 1, 1))
+        mission.round_index = pc.UPPER_ROUND_INDEXES[0]
+        mission._begin_round((1, 1, 1, 1), from_ramp=False)
+        self.assertEqual(mission.state, "WAIT_GREEN")  # Even though the light reads green.
+        waited = 0
+        while mission.state == "WAIT_GREEN":
+            rig.now += core.POLL_MS
+            waited += core.POLL_MS
+            mission.step((1, 1, 1, 1))
+            if mission.state == "WAIT_GREEN":
+                self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(waited, pc.RAMP_WAIT_MS)
+        self.assertTrue(mission.current.upper)
+        self.assertIn("Ramp wait over: going up the ramp", rig.messages)
+
+    def test_upper_round_waits_for_green_then_starts(self):
+        self.addCleanup(setattr, pc, "USE_IR_TRAFFIC_LIGHT", pc.USE_IR_TRAFFIC_LIGHT)
+        pc.USE_IR_TRAFFIC_LIGHT = True
+        rig = RouteRig(pc.a_upper_test)
+        light = GreenLight(False)
+        mission = pc.PolarityMission(rig, rig, rig, rig.messages.append,
+                                     hall=pc.HallSensor(FakeADC(1.9)), light=light, leds=FakeLeds())
+        mission.start((1, 1, 1, 1))
+        mission.round_index = pc.UPPER_ROUND_INDEXES[0]  # A upper is next.
+        mission._begin_round((1, 1, 1, 1), from_ramp=False)
+        self.assertEqual(mission.state, "WAIT_GREEN")
+        for unused in range(50):
+            rig.now += core.POLL_MS
+            self.assertIsNone(mission.step((1, 1, 1, 1)))
+            self.assertEqual(mission.state, "WAIT_GREEN")
+            self.assertEqual(rig.command, (0, 0))
+        light.green = True
+        rig.now += core.POLL_MS
+        mission.step((1, 1, 1, 1))
+        self.assertEqual(mission.state, "RUN_ROUND")
+        self.assertTrue(mission.current.upper)
+        self.assertIn("Green light: going up the ramp", rig.messages)
+
+    def test_lower_round_does_not_wait(self):
+        rig = RouteRig(pc.a_upper_test)
+        mission = pc.PolarityMission(rig, rig, rig, rig.messages.append,
+                                     hall=pc.HallSensor(FakeADC(1.9)), light=GreenLight(False), leds=FakeLeds())
+        mission.start((1, 1, 1, 1))
+        self.assertEqual(mission.state, "RUN_ROUND")  # Round 1 is A lower.
+
+
+class ALowerBiasTests(unittest.TestCase):
+    def test_a_lower_bay_entry_runs_left_wheel_faster(self):
+        for index, bias in ((0, pc.A_LOWER_BAY_RIGHT_BIAS), (2, -pc.A_LOWER_BAY_RIGHT_BIAS)):
+            rig = polarity_rig(index, 6, "N")
+            c = rig.controller
+            begin(rig)
+            for unused in range(3):
+                rig.row(c.spur_side)
+            rig.pivot_to("SPUR_IN")
+            start = len(rig.commands)
+            rig.feed("1100", 20)
+            straight = [cmd[1:] for cmd in rig.commands[start:]]
+            diffs = {round(l - r, 6) for l, r in straight}
+            self.assertEqual(diffs, {bias})  # B lower mirrors A lower (steers left).
+
+
+class ALowerBayLinkTests(unittest.TestCase):
+    def test_a_lower_bay_link_advances_100_ms_longer(self):
+        for index, extra in ((0, pc.A_LOWER_BAY_LINK_EXTRA_MS), (2, pc.A_LOWER_BAY_LINK_EXTRA_MS),
+                             (1, 0)):
+            rig = polarity_rig(index, 6, "N")
+            action = rig.controller._bay_link("LEFT", rig.now)
+            link = getattr(action, "link", action)
+            base = pc.a_lower_test.AL_BAY_LINK_FORWARD_MS
+            self.assertEqual(link.forward_ms, base + extra)
+
+
+class AUpperExitTests(unittest.TestCase):
+    def test_a_upper_pickup_exit_turns_extra_after_finding_centre_line(self):
+        for index, wrapped in ((1, True), (3, False)):
+            rig = polarity_rig(index, 1, "N")
+            c = rig.controller
+            c.stage, c.pickup_commanded = "SPUR_IN", True
+            c._begin(types.SimpleNamespace(label="AU REVERSE TO MAIN LINE"), "COUNT_DOWN_ROWS")
+            self.assertEqual(isinstance(c.action, pc._ExtraTurn), wrapped)
+            if wrapped:
+                self.assertEqual(c.action.extra_ms, pc.AU_EXIT_EXTRA_MS)
+
+
 class HallSensorTests(unittest.TestCase):
     def test_classifies_against_measured_baseline(self):
         adc = FakeADC(1.9)
@@ -110,6 +274,251 @@ class HallSensorTests(unittest.TestCase):
     def test_classify_requires_calibration(self):
         with self.assertRaises(ValueError):
             pc.HallSensor(FakeADC(1.9)).classify()
+
+
+class IrGateTests(unittest.TestCase):
+    def test_route_waits_fixed_time_when_ir_is_off(self):
+        self.assertFalse(pc.USE_IR_TRAFFIC_LIGHT)
+        rig = RouteRig(pc.a_upper_test)
+        free = {side: list(names) for side, names in pc.SIDE_LOADINGS.items()}
+        Route = pc.ir_gated(pc.polarity_route(pc.ROUTE_BASES[1]))
+        c = Route(rig, rig, rig, rig.messages.append, hall=pc.HallSensor(FakeADC(1.9)), free=free)
+        rig.controller = c
+        self.assertIsNone(c.start((1, 1, 1, 1)))
+        waited = 0
+        while c.ir_waiting:
+            rig.now += core.POLL_MS
+            waited += core.POLL_MS
+            c.step((1, 1, 1, 1))
+            if c.ir_waiting:
+                self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(waited, pc.RAMP_WAIT_MS)
+        self.assertNotEqual(c.stage, "READY")
+        self.assertIn("Ramp wait over: going up the ramp", rig.messages)
+
+    def test_route_waits_tilted_for_green_then_tilts_down_and_starts(self):
+        self.addCleanup(setattr, pc, "USE_IR_TRAFFIC_LIGHT", pc.USE_IR_TRAFFIC_LIGHT)
+        pc.USE_IR_TRAFFIC_LIGHT = True
+        rig = RouteRig(pc.a_upper_test)
+        light = GreenLight(False)
+        tilts = []
+        rig._tilt = tilts.append
+        free = {side: list(names) for side, names in pc.SIDE_LOADINGS.items()}
+        Route = pc.ir_gated(pc.polarity_route(pc.ROUTE_BASES[1]))
+        c = Route(rig, rig, rig, rig.messages.append, hall=pc.HallSensor(FakeADC(1.9)),
+                  free=free, light=light)
+        rig.controller = c
+        self.assertIsNone(c.start((1, 1, 1, 1)))
+        self.assertEqual(tilts, [pc.IR_TILT_DEG])
+        for unused in range(30):
+            rig.now += core.POLL_MS
+            self.assertIsNone(c.step((1, 1, 1, 1)))
+            self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(c.stage, "READY")
+        light.green = True
+        rig.now += core.POLL_MS
+        c.step((1, 1, 1, 1))
+        self.assertIn("DOWN", [e[1] for e in rig.servo])
+        self.assertNotEqual(c.stage, "READY")
+        self.assertIn("Green light: going up the ramp", rig.messages)
+
+
+class UpperExitLineTests(unittest.TestCase):
+    def test_upper_exit_pivot_skips_the_adjacent_line(self):
+        exit_action = pc._UpperExit(0)
+        exit_action.samples = core.MARKER_CONFIRMATIONS
+        drive = types.SimpleNamespace(write=lambda l, r: None, stop=lambda: None)
+        clock = types.SimpleNamespace(diff_ms=lambda a, b: a - b)
+        exit_action.step(drive, clock, 0, (0, 0, 0, 0), lambda m: None)
+        self.assertEqual(exit_action.pivot.line_number, pc.AU_EXIT_LINE)
+        self.assertEqual(pc.AU_EXIT_LINE, 2)
+
+    def test_a_upper_pickup_uses_the_line_skipping_exit(self):
+        rig = polarity_rig(1, 1, "N")
+        c = rig.controller
+        c.stage, c.pickup_commanded = "SPUR_IN", True
+        grip = core._GripThenMove(rig, "CLOSE", pc.common._UpperAExit, rig.now)
+        c._begin(grip, "TO_BOX_EDGE")
+        self.assertIs(grip.motion_factory, pc._UpperExit)
+
+
+class EmptyUpperRackTests(unittest.TestCase):
+    def test_empty_upper_rack_uses_reverse_to_centre_exit_not_180(self):
+        for index in (1, 3):
+            rig = polarity_rig(index, None, "N")  # No magnet anywhere.
+            c = rig.controller
+            c.stage, c.bay = "SPUR_IN", 6
+            c._reset(rig.now)
+            c.hall_reading = (None, 1.9)
+            c._decide_spur_end(rig.now, False)
+            self.assertIsInstance(c.action, pc._ExtraTurn)
+            self.assertEqual(c.next_stage, "COUNT_DOWN_ROWS")
+            self.assertIn("Empty upper rack: reverse to the centre line, then turn to the ramp",
+                          rig.messages)
+
+    def test_empty_lower_rack_keeps_its_turnaround(self):
+        rig = polarity_rig(0, None, "N")
+        c = rig.controller
+        c.stage, c.bay = "SPUR_IN", 6
+        c._reset(rig.now)
+        c.hall_reading = (None, 1.9)
+        c._decide_spur_end(rig.now, False)
+        self.assertNotIsInstance(c.action, pc._ExtraTurn)
+        self.assertEqual(c.next_stage, "SPUR_EXIT")
+
+
+class MainDutyTests(unittest.TestCase):
+    def test_main_aisle_at_full_power_and_core_duty_restored(self):
+        default = core.MAIN_FOLLOW_DUTY
+        rig = polarity_rig(0, 6, "N")
+        c = rig.controller
+        begin(rig)
+        rig.feed("1100", 5)
+        self.assertEqual(c.stage, "COUNT_FIRST")
+        self.assertEqual(rig.command, (pc.POLARITY_MAIN_DUTY,) * 2)
+        rig.feed("0100", 5)  # Steering: capped at 1.0, inner wheel slows.
+        self.assertLessEqual(max(rig.command), 1.0)
+        self.assertLess(min(rig.command), 1.0)
+        self.assertEqual(core.MAIN_FOLLOW_DUTY, default)
+
+
+class DescentCrossingTests(unittest.TestCase):
+    def test_staggered_sides_count_as_a_crossing(self):
+        gate = pc._PairCrossingGate()
+        for unused in range(core.SIDE_CONFIRMATIONS):
+            self.assertFalse(gate.observe((1, 1, 0, 0)))
+        self.assertFalse(gate.observe((1, 1, 1, 0)))  # Left side first...
+        self.assertFalse(gate.observe((1, 1, 0, 0)))
+        self.assertTrue(gate.observe((1, 1, 0, 1)))   # ...right side soon after.
+        self.assertFalse(gate.observe((1, 1, 1, 1)))  # Needs to clear before the next one.
+
+    def test_sides_too_far_apart_do_not_count(self):
+        gate = pc._PairCrossingGate(window=3)
+        for unused in range(core.SIDE_CONFIRMATIONS):
+            gate.observe((1, 1, 0, 0))
+        gate.observe((1, 1, 1, 0))
+        for unused in range(5):
+            gate.observe((1, 1, 1, 0))
+        self.assertTrue(gate.observe((1, 1, 0, 1)))  # Left still recent: counts.
+        gate = pc._PairCrossingGate(window=3)
+        for unused in range(core.SIDE_CONFIRMATIONS):
+            gate.observe((1, 1, 0, 0))
+        gate.observe((1, 1, 1, 0))
+        for unused in range(5):
+            gate.observe((1, 1, 0, 0))  # Sides clear again: re-armed, left forgotten.
+        self.assertFalse(gate.observe((1, 1, 0, 1)))
+
+    def test_upper_routes_use_the_staggered_gate(self):
+        self.assertIsInstance(polarity_rig(1, 1, "N").controller.crossing, pc._PairCrossingGate)
+        self.assertNotIsInstance(polarity_rig(0, 1, "N").controller.crossing, pc._PairCrossingGate)
+
+
+class UpperSpurEndTests(unittest.TestCase):
+    def test_front_right_only_for_3_s_is_the_upper_bay_end(self):
+        for index, ends in ((1, True), (0, False)):
+            rig = polarity_rig(index, 6, "N")
+            c = rig.controller
+            c.stage = "SPUR_IN"
+            c._reset(rig.now)
+            results = []
+            for unused in range(pc.UPPER_RIGHT_ONLY_END_MS // core.POLL_MS):
+                rig.now += core.POLL_MS
+                results.append(c._observe_spur_end((0, 1, 0, 0), rig.now))
+            self.assertTrue(all(r is None for r in results[:-1]), index)
+            rig.now += core.POLL_MS
+            result = c._observe_spur_end((0, 1, 0, 0), rig.now)
+            self.assertEqual(result is True, ends, index)
+
+    def test_front_right_timer_resets_on_any_other_reading(self):
+        rig = polarity_rig(1, 6, "N")
+        c = rig.controller
+        c.stage = "SPUR_IN"
+        c._reset(rig.now)
+        for unused in range(pc.UPPER_RIGHT_ONLY_END_MS // core.POLL_MS - 5):
+            rig.now += core.POLL_MS
+            c._observe_spur_end((0, 1, 0, 0), rig.now)
+        rig.now += core.POLL_MS
+        c._observe_spur_end((1, 1, 0, 0), rig.now)  # Both on: timer resets.
+        for unused in range(10):
+            rig.now += core.POLL_MS
+            self.assertIsNot(c._observe_spur_end((0, 1, 0, 0), rig.now), True)
+
+    def test_one_front_off_does_not_end_upper_line_by_default(self):
+        self.assertFalse(pc.UPPER_END_ON_ONE_FRONT)
+        rig = polarity_rig(1, 6, "N")
+        c = rig.controller
+        c.stage = "SPUR_IN"
+        c._reset(rig.now)
+        for unused in range(core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 2):
+            rig.now += core.POLL_MS
+            c._observe_spur_end((1, 1, 0, 0), rig.now)
+        rig.now += core.POLL_MS
+        self.assertIsNone(c._observe_spur_end((1, 0, 0, 0), rig.now))  # Crooked, not the end.
+        rig.now += core.POLL_MS
+        self.assertTrue(c._observe_spur_end((0, 0, 0, 0), rig.now))  # Both dark: the end.
+
+    def test_upper_line_end_when_either_front_goes_off_once_armed(self):
+        self.addCleanup(setattr, pc, "UPPER_END_ON_ONE_FRONT", pc.UPPER_END_ON_ONE_FRONT)
+        pc.UPPER_END_ON_ONE_FRONT = True  # Optional rule, off by default.
+        for index, pattern, ends in ((1, (1, 0, 0, 0), True), (1, (0, 1, 1, 1), True),
+                                     (0, (1, 0, 0, 0), None)):
+            rig = polarity_rig(index, 6, "N")
+            c = rig.controller
+            c.stage = "SPUR_IN"
+            c._reset(rig.now)
+            rig.now += core.POLL_MS
+            self.assertIsNone(c._observe_spur_end((1, 0, 0, 0), rig.now))  # Not armed yet.
+            for unused in range(core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 2):
+                rig.now += core.POLL_MS
+                self.assertIsNone(c._observe_spur_end((1, 1, 0, 0), rig.now))
+            rig.now += core.POLL_MS
+            self.assertEqual(c._observe_spur_end(pattern, rig.now), ends, index)
+
+    def test_upper_line_end_on_first_dark_reading_lower_needs_three(self):
+        for index, needed in ((1, pc.UPPER_SPUR_END_CONFIRMATIONS), (0, core.MARKER_CONFIRMATIONS)):
+            rig = polarity_rig(index, 6, "N")
+            c = rig.controller
+            c.stage = "SPUR_IN"
+            c._reset(rig.now)
+            for unused in range(core.PICKUP_SPUR_MIN_MS // core.POLL_MS + 2):
+                rig.now += core.POLL_MS
+                self.assertIsNone(c._observe_spur_end((1, 1, 0, 0), rig.now))
+            results = []
+            for unused in range(needed):
+                rig.now += core.POLL_MS
+                results.append(c._observe_spur_end((0, 0, 0, 0), rig.now))
+            self.assertEqual(results[-1], True, index)
+            self.assertTrue(all(r is False for r in results[:-1]), index)
+
+
+class RampClimbTests(unittest.TestCase):
+    def test_climb_at_full_power_capped_then_rows_at_ramp_duty(self):
+        rig = polarity_rig(1, 6, "N")
+        c = rig.controller
+        self.assertIsNone(c.start_from_ramp((1, 1, 1, 1)))
+        self.assertEqual(c.stage, "AU1_LOCK")
+        rig.feed("1100", 3)
+        self.assertEqual(rig.command, (1.0, 1.0))
+        rig.feed("0100", 5)  # Steering: inner wheel slows, outer stays at 1.0.
+        self.assertTrue(max(rig.command) <= 1.0 and min(rig.command) < 1.0)
+        self.assertEqual(c.profile["ramp_duty"], pc.POLARITY_RAMP_DUTY)
+        rig.until(lambda: c.stage == "COUNT_FIRST")
+        rig.feed("1100", 10)
+        self.assertEqual(rig.command, (pc.POLARITY_RAMP_DUTY,) * 2)
+
+
+class UpperThresholdTests(unittest.TestCase):
+    def test_upper_racks_use_lower_hall_threshold(self):
+        adc = FakeADC(2.039)
+        hall = pc.HallSensor(adc)
+        hall.calibrate()
+        adc.volts = 2.079  # A3U reading on 26 Nov: +0.040 V.
+        self.assertIsNone(hall.classify(threshold_v=pc.HALL_THRESHOLD_V)[0])
+        self.assertEqual(hall.classify(threshold_v=pc.HALL_THRESHOLD_UPPER_V)[0], "N")
+        adc.volts = 1.992  # A4U: -0.047 V.
+        self.assertEqual(hall.classify(threshold_v=pc.HALL_THRESHOLD_UPPER_V)[0], "S")
+        self.assertEqual(polarity_rig(1, 1, "N").controller.hall_threshold(), pc.HALL_THRESHOLD_UPPER_V)
+        self.assertEqual(polarity_rig(0, 1, "N").controller.hall_threshold(), pc.HALL_THRESHOLD_V)
 
 
 class PolarityRouteTests(unittest.TestCase):
@@ -293,6 +702,11 @@ class HallApproachTests(unittest.TestCase):
                 rig.feed("1000", 200 // core.POLL_MS + 1)
                 self.assertFalse(c.spur_end_armed)
                 rig.feed("1100")
+                if c.upper:
+                    # Upper racks: the first dark reading is the line end (26 Nov).
+                    rig.feed("0000", pc.UPPER_SPUR_END_CONFIRMATIONS)
+                    self.assertIsInstance(c.action, pc._HallApproach)
+                    continue
                 rig.feed("0000", core.MARKER_CONFIRMATIONS - 1)
                 self.assertIsNone(c.action)
                 rig.feed("1001")  # A lit front resets the confirmation.
@@ -390,7 +804,7 @@ class LoadedPickupTurnTests(unittest.TestCase):
                 rig.feed("0000", core.PIVOT_STOP_MS // core.POLL_MS + 1)
                 self.assertLess(rig.command[0], 0)
                 self.assertGreater(rig.command[1], 0)
-                rig.pivot_to("TO_BOX_EDGE")
+                rig.exit_pivot_to("TO_BOX_EDGE")  # Skips the adjacent line first.
                 self.assertIn("UP", [event[1] for event in rig.servo])
 
     def test_upper_a_missing_side_or_operator_stop_latches(self):
@@ -409,7 +823,7 @@ class LoadedPickupTurnTests(unittest.TestCase):
         routes = (("N", (0.55, -0.55)), ("N", (-0.55, 0.55)),
                   ("S", (-0.55, 0.55)), ("S", (0.55, -0.55)))
         for index, (polarity, wheels) in enumerate(routes):
-            if index == 1:  # A upper uses the side-marker reverse exit.
+            if index in (1, 3):  # Both upper racks use the side-marker reverse exit.
                 continue
             with self.subTest(route=index):
                 rig = polarity_rig(index, 1, polarity)
@@ -452,7 +866,7 @@ class PickupAreaDutyTests(unittest.TestCase):
                 c = rig.controller
                 begin(rig)
                 rig.feed("1100")
-                approach = 0.80 if c.upper else 0.85
+                approach = 0.80 if c.upper else pc.POLARITY_MAIN_DUTY  # Full power on the aisle.
                 self.assertEqual(rig.command, (approach, approach))
                 for unused in range(1 if c.upper else 3):
                     rig.row(c.spur_side)
@@ -462,7 +876,7 @@ class PickupAreaDutyTests(unittest.TestCase):
                 rig.pivot_to("SPUR_IN")
                 self.assertEqual(rig.command, (0.65, 0.65))
                 rig.line_end()
-                if index == 1:
+                if index in (1, 3):  # Upper racks: reverse to the centre line.
                     rig.upper_a_exit()
                 else:
                     rig.turnaround()
@@ -582,7 +996,8 @@ class PolarityMissionRig(MissionRig):
     def __init__(self, polarities):
         Rig.__init__(self)
         self.polarities = polarities
-        self.mission = pc.PolarityMission(self, self, self, self.messages.append, hall=self)
+        self.mission = pc.PolarityMission(self, self, self, self.messages.append, hall=self,
+                                          light=GreenLight(True), leds=FakeLeds())
         self.mission.start((1, 1, 1, 1))
         self.controller = self.mission.current
 
@@ -590,7 +1005,7 @@ class PolarityMissionRig(MissionRig):
         self.baseline = 1.9
         return self.baseline
 
-    def classify(self):
+    def classify(self, threshold_v=None):
         polarity = self.polarities[self.mission.round_index] if self.controller.bay == 1 else None
         return polarity, {"N": 2.2, "S": 1.6, None: 1.9}[polarity]
 
@@ -599,10 +1014,26 @@ class PolarityMissionRig(MissionRig):
         self.until(lambda: not isinstance(self.controller.action, pc._HallApproach), bits="0000")
 
     def begin_current(self):
-        if self.controller.stage == "AU1_LOCK":
-            self.until(lambda: self.controller.stage == "COUNT_FIRST")
+        c = self.controller
+        if c.stage == "AU1_LOCK":
+            self.until(lambda: c.stage == "COUNT_FIRST")
+        elif not c.upper:
+            # Lower-rack departure from the box (by rack, not round number).
+            first_a = c.profile["rack"] == "A"
+            self.feed("1111", 60 + route_common.lower.START_FORWARD_MS // core.POLL_MS)
+            self.feed("0000", 20)
+            self.feed("1101" if first_a else "1110", 3)
+            self.feed("1100", 5)
+            self.feed("1111", 5)
+            self.feed("1100", 5)
+            self.until(lambda: self.diff_ms(self.now, c.departure_started) >= core.START_SIDE_IGNORE_MS)
+            self.feed("0001" if first_a else "0010", core.SIDE_CONFIRMATIONS)
+            self.pivot_to("COUNT_FIRST")
         else:
-            super().begin_current()
+            self.feed("1111", 5)
+            self.feed("1100", 5)
+            self.feed("1111", 3)
+            self.feed("1100", 5)
 
     def visit_first_pickup(self, return_stage):
         c = self.controller
@@ -610,7 +1041,7 @@ class PolarityMissionRig(MissionRig):
             self.row(c.spur_side)
         self.pivot_to("SPUR_IN")
         self.line_end()
-        if self.mission.round_index == 1:
+        if self.controller.upper:  # A upper and (mirrored) B upper.
             self.upper_a_exit()
             return
         self.turnaround()
@@ -625,8 +1056,8 @@ class PolarityMissionRig(MissionRig):
             raise AssertionError("Home reset did not start on the delivery side")
         self.feed("1100", (core.HOME_RESET_AXLE_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
         self.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
-        if previous == 0:
-            self.until(lambda: self.mission.round_index == 1)
+        if previous + 1 == pc.FROM_RAMP_ROUND:  # A upper starts from the home pivot.
+            self.until(lambda: self.mission.round_index == previous + 1)
             return
         self.until(lambda: self.mission.reset.started is not None)
         self.feed("1111", core.HOME_RESET_CONFIRMATIONS)
@@ -636,9 +1067,28 @@ class PolarityMissionRig(MissionRig):
 class PolarityMissionTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(setattr, core, "TURN_180_TIMEOUT_MS", core.TURN_180_TIMEOUT_MS)
+        # Route-flow tests: an always-green IR light starts upper rounds at once.
+        self.addCleanup(setattr, pc, "USE_IR_TRAFFIC_LIGHT", pc.USE_IR_TRAFFIC_LIGHT)
+        pc.USE_IR_TRAFFIC_LIGHT = True
 
-    def test_a_lower_to_au1_drives_through_staggered_box_exit_then_turns(self):
+    def test_red_led_while_carrying_north_box_then_off_after_dropoff(self):
         rig = PolarityMissionRig("NNSS")
+        rig.begin_current()
+        self.assertIsNone(rig.mission.leds.carrying)
+        rig.visit_first_pickup("COUNT_LOADING")
+        self.assertEqual(rig.mission.leds.carrying, "N")
+        loading_and_home(rig)
+        self.assertIsNone(rig.mission.leds.carrying)
+
+    def test_b_lower_to_au1_drives_through_staggered_box_exit_then_turns(self):
+        # Order: A lower -> B lower -> A upper. A upper starts from the home pivot.
+        rig = PolarityMissionRig("NSNS")
+        rig.begin_current()
+        rig.visit_first_pickup("COUNT_LOADING")
+        self.assertIsNone(loading_and_home(rig))
+        rig.reset_to_next()
+        self.assertEqual(rig.mission.round_index, 1)
+        self.assertEqual(rig.controller.profile["name"], "B lower")
         rig.begin_current()
         rig.visit_first_pickup("COUNT_LOADING")
         self.assertIsNone(loading_and_home(rig))
@@ -646,12 +1096,12 @@ class PolarityMissionTests(unittest.TestCase):
         rig.feed("1100", (core.HOME_RESET_AXLE_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
         rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
 
-        self.assertEqual(rig.mission.reverse_drive.last, (-0.55, 0.55))
+        self.assertEqual(rig.mission.reverse_drive.last, (0.55, -0.55))  # B side: pivot RIGHT.
         servo_commands = list(rig.servo)
         rig.feed("1100", core.PIVOT_CONFIRMATIONS)
-        self.assertEqual(rig.mission.round_index, 1)
+        self.assertEqual(rig.mission.round_index, pc.FROM_RAMP_ROUND)
         self.assertEqual(rig.controller.stage, "AU1_LOCK")
-        self.assertEqual(rig.command, (pc.POLARITY_RAMP_DUTY,) * 2)
+        self.assertEqual(rig.command, (pc.RAMP_CLIMB_DUTY,) * 2)  # Full power up the ramp.
         self.assertEqual(rig.servo, servo_commands)
 
         started = rig.now
@@ -677,12 +1127,19 @@ class PolarityMissionTests(unittest.TestCase):
         rig = PolarityMissionRig(polarities)
         for index, (destination, stage) in enumerate(zip(destinations, return_stages)):
             c = rig.controller
-            if index == 1:
+            if index == pc.FROM_RAMP_ROUND:
                 self.assertEqual(c.stage, "AU1_LOCK")
             rig.begin_current()
             if destination is None:
-                for bay in range(1, 7):
+                for bay in range(1, 7 if not c.upper else 6):
                     rig.visit(bay)
+                if c.upper:
+                    # Empty upper rack: reverse to the centre line, then turn to the ramp.
+                    rig.line_end()
+                    rig.until(lambda: c.action is not None and "AU REVERSE" in c.action.label)
+                    rig.feed("1101" if c.spur_side == "RIGHT" else "1110", core.MARKER_CONFIRMATIONS)
+                    rig.until(lambda: "PIVOT" in c.action.label)  # After the 0.6 s advance.
+                    rig.exit_pivot_to("COUNT_DOWN_ROWS")
                 self.assertFalse(c.pickup_commanded)
             else:
                 rig.visit_first_pickup(stage)
@@ -716,15 +1173,25 @@ class PolarityMissionTests(unittest.TestCase):
         return rig, result
 
     def test_all_balanced_polarity_orders_fill_four_distinct_loading_areas(self):
-        for order, loadings in (("NNSS", (1, 2, 3, 4)), ("NSNS", (1, 3, 2, 4)),
-                                ("NSSN", (1, 3, 4, 2)), ("SNNS", (3, 2, 1, 4)),
-                                ("SNSN", (3, 2, 4, 1)), ("SSNN", (3, 4, 1, 2))):
+        # Rounds: A lower, B lower, A upper, B upper (usual areas 1, 3, 2, 4).
+        racks = (("A", False, 1), ("B", False, 3), ("A", True, 2), ("B", True, 4))
+        for order in ("NNSS", "NSNS", "NSSN", "SNNS", "SNSN", "SSNN"):
             with self.subTest(polarities=order):
-                stages = ("COUNT_LOADING" if order[0] == "N" else "TO_CROSS_CORNER",
-                          "TO_BOX_EDGE",
-                          "TO_CROSS_CORNER" if order[2] == "N" else
-                          "TO_REENTRY_CORNER" if loadings[2] == 4 else "COUNT_LOADING",
-                          "TO_BOX_EDGE")
+                free = {"A": [1, 2], "B": [3, 4]}
+                loadings, stages = [], []
+                for (rack, upper, usual), polarity in zip(racks, order):
+                    side = "A" if polarity == "N" else "B"
+                    area = usual if usual in free[side] else free[side][0]
+                    free[side].remove(area)
+                    loadings.append(area)
+                    if upper:
+                        stages.append("TO_BOX_EDGE")
+                    elif side != rack:
+                        stages.append("TO_CROSS_CORNER")
+                    elif rack == "B" and area == 4:
+                        stages.append("TO_REENTRY_CORNER")
+                    else:
+                        stages.append("COUNT_LOADING")
                 rig, result = self.replay_four_rounds(
                     order, tuple("Loading %d" % area for area in loadings), stages)
                 self.assertEqual(rig.mission.free, {"A": [], "B": []})
@@ -732,9 +1199,10 @@ class PolarityMissionTests(unittest.TestCase):
                 self.assertIn("All four loading areas", result)
 
     def test_four_rounds_without_a_fourth_drop_report_incomplete(self):
+        # A lower N -> 1, B lower S -> 3, A upper S -> 4, B upper empty.
         rig, result = self.replay_four_rounds(
             ("N", "S", "S", None), ("Loading 1", "Loading 3", "Loading 4", None),
-            ("COUNT_LOADING", "TO_BOX_EDGE", "TO_REENTRY_CORNER", "TO_BOX_EDGE"))
+            ("COUNT_LOADING", "COUNT_LOADING", "TO_BOX_EDGE", "TO_BOX_EDGE"))
         self.assertEqual(rig.mission.state, "STOPPED")
         self.assertFalse(rig.mission.route_complete)
         self.assertEqual(rig.mission.free, {"A": ["Loading 2"], "B": []})
@@ -743,7 +1211,7 @@ class PolarityMissionTests(unittest.TestCase):
     def test_home_reset_turns_from_the_side_the_round_finished_on(self):
         rig = RouteRig(pc.a_upper_test)
         mission = pc.PolarityMission(rig, rig, rig, rig.messages.append,
-                                     hall=pc.HallSensor(FakeADC(1.9)))
+                                     hall=pc.HallSensor(FakeADC(1.9)), light=GreenLight(True), leds=FakeLeds())
         mission.start((1, 1, 1, 1))
         self.assertAlmostEqual(mission.hall.baseline, 1.9, places=3)
         self.assertEqual(mission.reverse_drive.last, mission.current.reverse_drive.last)

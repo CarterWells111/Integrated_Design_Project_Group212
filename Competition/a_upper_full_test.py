@@ -2004,6 +2004,16 @@ HALL_GPIO = 26
 
 HALL_THRESHOLD_V = 0.10
 
+HALL_THRESHOLD_UPPER_V = 0.03
+
+UPPER_SPUR_END_CONFIRMATIONS = 1
+
+UPPER_END_ON_ONE_FRONT = False
+
+UPPER_RIGHT_ONLY_END_MS = 3000
+
+DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
+
 HALL_SAMPLES = 16
 
 HALL_VREF = 3.3
@@ -2020,11 +2030,29 @@ POLARITY_TURN_180_TIMEOUT_MS = 12000
 
 POLARITY_RAMP_DUTY = 0.80
 
+RAMP_CLIMB_DUTY = 1.0
+
+RAMP_CLIMB_STAGES = ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR")
+
+POLARITY_MAIN_DUTY = 1.0
+
+MAIN_LINE_STAGES = ("DEPART", "TO_FIRST_CORNER", "COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING",
+                    "TO_OUTER_CORNER", "COUNT_OUTER_LOADING", "TO_HOME_CORNER", "TO_FINISH",
+                    "TO_CROSS_CORNER", "TO_REENTRY_CORNER")
+
 UPPER_PICKUP_EXIT_EXTRA_MS = 150
+
+AU_EXIT_EXTRA_MS = 150
+
+AU_EXIT_LINE = 2
 
 BUTTON_GPIO = 22
 
 BUTTON_DEBOUNCE_MS = 50
+
+A_LOWER_BAY_RIGHT_BIAS = 0.10
+
+A_LOWER_BAY_LINK_EXTRA_MS = 100
 
 ROUTE_TRACE_INTERVAL_MS = 100
 
@@ -2054,15 +2082,16 @@ class HallSensor:
         self.baseline = self.volts()
         return self.baseline
 
-    def classify(self):
+    def classify(self, threshold_v=None):
         """Return ("N" | "S" | None, volts)."""
         if self.baseline is None:
             raise ValueError("Calibrate the Hall sensor before classifying")
+        threshold = self.threshold_v if threshold_v is None else threshold_v
         volts = self.volts()
         change = volts - self.baseline
-        if change >= self.threshold_v:
+        if change >= threshold:
             return "N", volts
-        if change <= -self.threshold_v:
+        if change <= -threshold:
             return "S", volts
         return None, volts
 
@@ -2089,7 +2118,8 @@ class _HallApproach:
             drive.stop()
             if elapsed < HALL_SETTLE_MS:
                 return None
-            self.controller.hall_reading = self.controller.hall.classify()
+            self.controller.hall_reading = self.controller.hall.classify(
+                threshold_v=self.controller.hall_threshold())
             polarity, volts = self.controller.hall_reading
             self.controller._hall_status("read %.3f V: %s" % (volts, polarity or "no magnet"))
             self.phase, self.started, self.label = "BACK", now, "HALL BACK"
@@ -2100,7 +2130,52 @@ class _HallApproach:
             return None
         # Hand over to the original bay-end decision (pick up or next bay).
         self.controller.action = None
-        return common.RouteController._at_spur_end(self.controller, now, self.reverse_powered)
+        return self.controller._decide_spur_end(now, self.reverse_powered)
+
+class _UpperExit(common._UpperAExit):
+    """The A-upper exit, but its pivot stops on line AU_EXIT_LINE (skips the adjacent one)."""
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.pivot is None and self.samples >= core.MARKER_CONFIRMATIONS:
+            self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
+                                     line_number=AU_EXIT_LINE,
+                                     merge_ms=core.TURN_180_MERGE_MS,
+                                     timeout_ms=core.TURN_180_TIMEOUT_MS)
+        return common._UpperAExit.step(self, drive, clock, now, pattern, output)
+
+class _PairCrossingGate:
+    """A fresh crossing: both sides clear, then each side lit within the window."""
+
+    def __init__(self, window=None):
+        self.window = DESCENT_PAIR_WINDOW_SAMPLES if window is None else window
+        self.armed = False
+        self.clear = 0
+        self.tick = 0
+        self.left_at = None
+        self.right_at = None
+
+    def observe(self, pattern):
+        self.tick += 1
+        left, right = pattern[2:]
+        if not (left or right):
+            self.clear = min(self.clear + 1, core.SIDE_CONFIRMATIONS)
+            if self.clear == core.SIDE_CONFIRMATIONS:
+                self.armed = True
+                self.left_at = self.right_at = None
+            return False
+        self.clear = 0
+        if not self.armed:
+            return False
+        if left:
+            self.left_at = self.tick
+        if right:
+            self.right_at = self.tick
+        if (self.left_at is not None and self.right_at is not None
+                and abs(self.left_at - self.right_at) <= self.window):
+            self.armed = False
+            self.left_at = self.right_at = None
+            return True
+        return False
 
 class _RecordingDrive:
     """Pass commands through and remember the latest wheel commands and pivot."""
@@ -2119,6 +2194,22 @@ class _RecordingDrive:
     def stop(self):
         self.drive.stop()
         self.last = (0, 0)
+
+    def __getattr__(self, name):
+        return getattr(self.drive, name)
+
+class _BiasDrive:
+    """Add +bias/2 to the left wheel and -bias/2 to the right, clamped to -1..1."""
+
+    def __init__(self, drive, bias):
+        self.drive = drive
+        self.half = bias / 2
+
+    def write(self, left, right):
+        self.drive.write(max(-1, min(1, left + self.half)), max(-1, min(1, right - self.half)))
+
+    def stop(self):
+        self.drive.stop()
 
     def __getattr__(self, name):
         return getattr(self.drive, name)
@@ -2165,6 +2256,7 @@ class PolarityMixin:
         self.delivery_side = None
         self.cross = False
         self.hall_reading = None
+        self.delivered = False
 
     def _set_side(self, side):
         for name, value in _side_geometry(side).items():
@@ -2174,11 +2266,86 @@ class PolarityMixin:
         if (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
                 and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
             action = _ExtraTurn(action, UPPER_PICKUP_EXIT_EXTRA_MS)
+        elif (self.upper and self.profile["rack"] == "B" and self.stage == "SPUR_IN"
+              and self.pickup_commanded and next_stage == "SPUR_EXIT"):
+            # B upper mirrors A upper after a pickup: grip, reverse to the centre line,
+            # advance, pivot (RIGHT via the mirror) skipping the adjacent line, extra turn.
+            node = action
+            while node is not None and not hasattr(node, "motion_factory"):
+                node = getattr(node, "action", None) or getattr(node, "then", None)
+            if node is not None:
+                node.motion_factory = _UpperExit
+                next_stage = "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE"
+                action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
+        elif (self.upper and self.profile["rack"] == "A" and self.stage == "SPUR_IN"
+              and self.pickup_commanded and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
+            # A-upper exit: grip, reverse to the centre line, advance, pivot LEFT.
+            grip = getattr(action, "then", action)  # Unwrap a forward approach.
+            if getattr(grip, "motion_factory", None) is common._UpperAExit:
+                grip.motion_factory = _UpperExit
+            action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
         common.RouteController._begin(self, action, next_stage)
+
+    def _bay_link(self, side, now):
+        action = common.RouteController._bay_link(self, side, now)
+        if self.profile["name"] in ("A lower", "B lower") and A_LOWER_BAY_LINK_EXTRA_MS:
+            link = getattr(action, "link", action)  # Unwrap a trim wrapper if present.
+            if not isinstance(link, core._BayLink):
+                link = action
+            link.forward_ms += A_LOWER_BAY_LINK_EXTRA_MS
+            if link.forward_ms >= core.BAY_LINK_FORWARD_TIMEOUT_MS:
+                raise ValueError("A-lower bay-link advance exceeds its timeout")
+            self.output("%s: bay-link advance %d ms" % (self.profile["name"], link.forward_ms))
+        return action
 
     def _hall_status(self, status):
         self.output("Hall bay %s | baseline %.3f V | %s" % (
             self.slots[self.bay - 1], self.hall.baseline, status))
+
+    def _decide_spur_end(self, now, reversing):
+        result = common.RouteController._at_spur_end(self, now, reversing)
+        if (self.upper and self.bay == 6 and not self.pickup_commanded
+                and self.next_stage == "SPUR_EXIT" and self.terminal is None):
+            # Empty upper rack: the lower-rack 180 turn counts the wrong lines on the
+            # upper crossroads and spun 360 (26 Nov). Use the upper reverse-to-centre-
+            # line exit instead (mirrored for B), with the extra turn.
+            exit_action = self._reflect(_UpperExit(now), self.spur_side == "RIGHT")
+            self.action = _ExtraTurn(exit_action, AU_EXIT_EXTRA_MS)
+            self.next_stage = "COUNT_DOWN_ROWS"
+            self.drive.stop()
+            self.output("Empty upper rack: reverse to the centre line, then turn to the ramp")
+        return result
+
+    def _observe_spur_end(self, pattern, now):
+        if self.upper and UPPER_RIGHT_ONLY_END_MS:
+            if tuple(pattern[:2]) == (0, 1):
+                if getattr(self, "right_only_since", None) is None:
+                    self.right_only_since = now
+                elif self.clock.diff_ms(now, self.right_only_since) >= UPPER_RIGHT_ONLY_END_MS:
+                    self.right_only_since = None
+                    self.output("Upper bay: front-right only for %d ms; treating as the bay end" %
+                                UPPER_RIGHT_ONLY_END_MS)
+                    self.drive.stop()
+                    return True
+            else:
+                self.right_only_since = None
+        result = common.RouteController._observe_spur_end(self, pattern, now)
+        if (self.upper and UPPER_END_ON_ONE_FRONT and result is None
+                and self.spur_end_armed and not (pattern[0] and pattern[1])):
+            self.drive.stop()
+            return True
+        if (self.upper and result is False
+                and self.end_samples >= UPPER_SPUR_END_CONFIRMATIONS):
+            return True
+        return result
+
+    def _reset(self, now):
+        common.RouteController._reset(self, now)
+        if self.upper:
+            self.crossing = _PairCrossingGate()
+
+    def hall_threshold(self):
+        return HALL_THRESHOLD_UPPER_V if self.upper else HALL_THRESHOLD_V
 
     def _at_spur_end(self, now):
         self._hall_status("triggered; awaiting reading")
@@ -2187,7 +2354,7 @@ class PolarityMixin:
         return None
 
     def _detect(self, name):
-        polarity, volts = self.hall_reading or self.hall.classify()
+        polarity, volts = self.hall_reading or self.hall.classify(threshold_v=self.hall_threshold())
         self.output("%s Hall %.3f V (baseline %.3f V): %s" % (
             name, volts, self.hall.baseline,
             {"N": "NORTH", "S": "SOUTH"}.get(polarity, "no magnet")))
@@ -2223,11 +2390,43 @@ class PolarityMixin:
         if (self.stage == "LOADING_FORWARD" and stage == "TO_HOME_CORNER"
                 and self.delivery_side is not None):
             self.free[self.delivery_side].remove(self.destination)
+            self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
 
     def _follow(self, pattern, now):
         stage = self.stage
+        if (POLARITY_MAIN_DUTY and stage in MAIN_LINE_STAGES
+                and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",))):
+            drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            core.MAIN_FOLLOW_DUTY = POLARITY_MAIN_DUTY
+            try:
+                return self._follow_inner(pattern, now)
+            finally:
+                self.drive, core.MAIN_FOLLOW_DUTY = drive, duty
+        return self._follow_inner(pattern, now)
+
+    def _follow_inner(self, pattern, now):
+        stage = self.stage
+        if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
+            drive, duty = self.drive, self.profile["ramp_duty"]
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            self.profile["ramp_duty"] = RAMP_CLIMB_DUTY
+            try:
+                return common.RouteController._follow(self, pattern, now)
+            finally:
+                self.drive, self.profile["ramp_duty"] = drive, duty
+        if (stage == "SPUR_IN" and self.profile["name"] in ("A lower", "B lower")
+                and A_LOWER_BAY_RIGHT_BIAS):
+            # Slightly right into A-lower bays, mirrored (left) into B-lower bays.
+            bias = A_LOWER_BAY_RIGHT_BIAS if self.profile["name"] == "A lower" else -A_LOWER_BAY_RIGHT_BIAS
+            drive = self.drive
+            self.drive = _BiasDrive(drive, bias)
+            try:
+                return common.RouteController._follow(self, pattern, now)
+            finally:
+                self.drive = drive
         if stage not in ("TO_CROSS_CORNER", "TO_REENTRY_CORNER"):
             return common.RouteController._follow(self, pattern, now)
         # Treat it exactly like the existing home-corner approach (no recovery arc).

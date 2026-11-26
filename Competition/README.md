@@ -109,6 +109,50 @@ Upload `polarity_competition.py` with the seven modular files (`first_competitio
 `route_common.py`, `field_map.py`). Run `first_competition.py` to wait for GP22.
 Desktop checks: `python -B -m unittest discover -s tests -p test_polarity_competition.py -v`.
 
+
+### Traffic light before the ramp (26 November)
+
+Before each upper round (A upper, B upper) the robot faces the ramp and the traffic
+light. It stays stopped in `WAIT_GREEN` until the TSOP4838 IR receiver on GP14 (header
+pin 19) sees the green light's IR, then starts the round up the ramp. Green means an IR
+edge within the last `IR_GREEN_HOLD_MS` (1.2 s); the green light sends ~160 ms of IR
+about once a second (bench, 24 November). If it is already green, the round starts at
+once. There is no time limit; the GP22 button or Ctrl+C stops the wait.
+
+26 November: the receiver saw no IR from the green light (connection to check), so
+`USE_IR_TRAFFIC_LIGHT = False` for now: each upper round waits a fixed `RAMP_WAIT_MS`
+(5 s) at the start position instead. Set it to True to wait for green again.
+
+A lower only: while driving forward into each bay (`SPUR_IN`), the left wheel runs
+`A_LOWER_BAY_RIGHT_BIAS` (0.10) faster than the right, split evenly, to steer slightly right.
+Also on A lower only, the bay-to-bay advance after the bay-link pivot finds the line is
+`A_LOWER_BAY_LINK_EXTRA_MS` (100 ms) longer.
+
+Indicator LEDs (active high): amber GP28 flashes 0.5 s on / 0.5 s off for the whole run;
+red GP17 is on while carrying a north box and green GP27 while carrying a south box, from
+pickup until the dropoff sequence completes. All three switch off when the mission stops.
+
+A upper: after reversing out with a box and pivoting LEFT onto the centre line (a
+crossroads with bays on both sides), the pivot keeps turning `AU_EXIT_EXTRA_MS` (150 ms)
+after finding the line; on 26 November it stopped short.
+
+Further polarity-mission changes from the 26 November vehicle runs:
+- Round order: A lower -> B lower -> A upper -> B upper (`ROUND_ROUTES`). A upper starts
+  from the home pivot straight up the ramp (`FROM_RAMP_ROUND`); other rounds reverse
+  into the box at `1111` first. Upper rounds wait `RAMP_WAIT_MS` (5 s) before the ramp.
+- B lower mirrors A lower: bay entry biased left, bay-link advance +100 ms.
+- Upper racks: Hall threshold 0.03 V (`HALL_THRESHOLD_UPPER_V`); bay end on the first
+  dark reading, or front-right alone for 3 s (`UPPER_RIGHT_ONLY_END_MS`); after a pickup
+  (A and mirrored B) and for an empty rack, reverse to the centre line, advance, and pivot
+  skipping the adjacent line (`AU_EXIT_LINE = 2`) plus 150 ms. The empty-rack exit replaces
+  the lower-rack 180 turn, which spun 360 on the upper crossroads.
+- Upper descent: box-edge and baseline crossings count when each side sensor lights within
+  300 ms of the other (`_PairCrossingGate`).
+- Ramp climb at 1.0 (`RAMP_CLIMB_DUTY`) and main-aisle following at 1.0
+  (`POLARITY_MAIN_DUTY`), wheels capped at 1.0; timed manoeuvres keep their tuned speeds.
+- Open: on 26 November a north box at A5L read -0.146 V and was sent to the south side;
+  the Hall sign may depend on which box face points at the sensor.
+
 ## Testing the three mirrored routes (25 November)
 
 Open exactly one of the following files and use **MicroPico Run** through the

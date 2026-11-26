@@ -43,12 +43,37 @@ class RouteRig(Rig):
             "COUNT_FIRST", "COUNT_NEXT", "COUNT_DOWN_ROWS") else (
                 "1110" if side == "LEFT" else "1101"), core.SIDE_CONFIRMATIONS)
 
+    def _exit_pivot(self):
+        """Find the active pivot inside wrapped actions (extra turn, grip, mirror, exit)."""
+        node, seen = self.controller.action, 0
+        while node is not None and seen < 10:
+            if hasattr(node, "line_number"):
+                return node
+            node = next((getattr(node, name) for name in ("pivot", "motion", "action", "then", "inner")
+                         if getattr(node, name, None) is not None), None)
+            seen += 1
+        return None
+
+    def exit_pivot_to(self, target):
+        """pivot_to, feeding one extra line contact for each line the exit pivot skips."""
+        pivot = self._exit_pivot()
+        lines = getattr(pivot, "line_number", 1)
+        if lines <= 1:
+            return self.pivot_to(target)
+        self.feed("1100", (core.AXLE_ALIGN_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
+        self.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
+        for unused in range(lines - 1):
+            self.feed("1100", 3)  # A line to skip (the adjacent line).
+            self.feed("0000", (core.TURN_180_MERGE_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 3)
+        self.until(lambda: self.controller.stage == target and self.controller.action is None,
+                   "1100", limit=80)
+
     def upper_a_exit(self, marker="1110"):
         c = self.controller
         self.until(lambda: "AU REVERSE" in c.action.label)
         self.feed(marker, core.MARKER_CONFIRMATIONS)
-        self.until(lambda: "PIVOT LEFT" in c.action.label)
-        self.pivot_to("TO_BOX_EDGE" if c.bay == 1 else "COUNT_DOWN_ROWS")
+        self.until(lambda: "PIVOT LEFT" in c.action.label or "PIVOT RIGHT" in c.action.label)
+        self.exit_pivot_to("TO_BOX_EDGE" if c.bay == 1 else "COUNT_DOWN_ROWS")
 
     def visit(self, bay, take=False):
         c = self.controller
@@ -62,7 +87,9 @@ class RouteRig(Rig):
         if not take and bay < 6:
             self.next_bay()
             return
-        if c.profile["rack"] == "A" and c.upper and c.pickup_commanded:
+        if c.upper and c.pickup_commanded and (
+                c.profile["rack"] == "A" or hasattr(c, "hall_threshold")):
+            # A upper, and the polarity B upper (mirrored), reverse to the centre line.
             self.upper_a_exit()
             return
         self.turnaround()

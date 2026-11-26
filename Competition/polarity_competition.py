@@ -28,6 +28,21 @@ POLARITY_REVISION = "polarity-competition-v39"
 # north raises the voltage, south lowers it.
 HALL_GPIO = 26
 HALL_THRESHOLD_V = 0.10
+# Upper racks read much weaker (+-0.04-0.05 V on 26 Nov against +-0.003 V noise).
+HALL_THRESHOLD_UPPER_V = 0.03
+# Upper racks: past the bay line end the fronts soon see the loading-bay surface, so
+# the dark gap is short. Take the first dark reading as the line end (26 Nov).
+UPPER_SPUR_END_CONFIRMATIONS = 1
+# Optional: once armed, either front sensor going off ends the upper bay line. Off:
+# the robot is often slightly crooked on the line with one front off (26 Nov).
+UPPER_END_ON_ONE_FRONT = False
+# Upper racks: front-right alone on the line (front-left off) for this long counts as
+# the bay end, then the usual Hall read / reverse follows (26 Nov).
+UPPER_RIGHT_ONLY_END_MS = 3000
+# Upper descent home: count the box-edge and baseline crossings when each side sensor
+# lights within this many readings of the other (the robot comes off the ramp at an
+# angle, so both sides are rarely on together; 26 Nov).
+DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
 HALL_SAMPLES = 16
 HALL_VREF = 3.3
 # The sensor only sees a box within a few cm (25 Nov). At each bay end, drive this
@@ -42,11 +57,59 @@ POLARITY_GRIPPER_OPEN_DEG = 180
 POLARITY_TURN_180_TIMEOUT_MS = 12000
 # Upper racks: 0.60 stalled at the foot of the ramp (25 Nov). Must stay <= 1 - ONE_SIDE_STEER.
 POLARITY_RAMP_DUTY = 0.80
+# Going up the ramp only: full power (26 Nov). Wheels are capped at 1.0, so steering
+# slows the inner wheel. Upper rows and the descent keep POLARITY_RAMP_DUTY.
+RAMP_CLIMB_DUTY = 1.0
+RAMP_CLIMB_STAGES = ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR")
+# Main-aisle line following (outbound, branch counting, return home) at full power
+# (26 Nov; was core.MAIN_FOLLOW_DUTY 0.85). Wheels capped at 1.0. Pivots, bay links,
+# reverses, bay entry, Hall reads and dropoff keep their tuned speeds and timings.
+POLARITY_MAIN_DUTY = 1.0
+MAIN_LINE_STAGES = ("DEPART", "TO_FIRST_CORNER", "COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING",
+                    "TO_OUTER_CORNER", "COUNT_OUTER_LOADING", "TO_HOME_CORNER", "TO_FINISH",
+                    "TO_CROSS_CORNER", "TO_REENTRY_CORNER")
 # Upper racks: the pivot out of the bay after a pickup stopped short (25 Nov).
 UPPER_PICKUP_EXIT_EXTRA_MS = 150
+# A upper: after reversing out with a box and pivoting onto the centre line (a
+# crossroads with bays on both sides), keep turning this long (26 Nov: stopped short).
+AU_EXIT_EXTRA_MS = 150
+# ...and the first line that pivot meets is the adjacent line, so skip it and stop on
+# the second (contacts within TURN_180_MERGE_MS count as one line; 26 Nov).
+AU_EXIT_LINE = 2
 # Start/stop push button: GP22 (pin 29) to GND (pin 28), active low.
 BUTTON_GPIO = 22
 BUTTON_DEBOUNCE_MS = 50
+# Traffic light: TSOP4838 IR receiver on GP14 (header pin 19), active low. The green
+# light sends ~160 ms of IR about once a second (bench, 24 Nov), so "green" means an
+# IR edge within the last IR_GREEN_HOLD_MS. Upper rounds wait for green before the ramp.
+IR_GPIO = 14
+IR_GREEN_HOLD_MS = 1200
+# While waiting for the traffic light, tilt 10 degrees up from down (15) so the IR
+# receiver faces the light (26 Nov). Tilted back down before driving.
+IR_TILT_DEG = 5
+# Round order (26 Nov): both lower racks first, then the upper racks:
+# A lower -> B lower -> A upper -> B upper. Values index ROUTE_BASES.
+ROUND_ROUTES = (0, 2, 1, 3)
+UPPER_ROUND_INDEXES = (2, 3)  # Rounds 3 and 4 (A upper, B upper) go up the ramp.
+FROM_RAMP_ROUND = 2  # A upper starts from the home pivot straight up the ramp.
+# 26 Nov: the IR receiver saw no pulses from the green light (connection to check),
+# so for now the upper rounds wait a fixed time instead. Set True to wait for green.
+USE_IR_TRAFFIC_LIGHT = False
+RAMP_WAIT_MS = 5000
+# Indicator LEDs (active high, schematic sheet 1): red GP17, green GP27, amber GP28.
+# Amber flashes for the whole run; red while carrying a north box, green while
+# carrying a south box (pickup until the dropoff sequence completes).
+RED_LED_GPIO = 17
+GREEN_LED_GPIO = 27
+AMBER_LED_GPIO = 28
+AMBER_FLASH_MS = 500  # on for this long, then off for this long
+# Lower racks: while driving forward into each bay, run one wheel this much faster
+# (split evenly). A lower steers right (left wheel faster, 26 Nov); B lower mirrors it
+# and steers left (right wheel faster).
+A_LOWER_BAY_RIGHT_BIAS = 0.10
+# Lower racks (A and B): drive this much longer across to the next bay after the
+# bay-link pivot has found the line (26 Nov).
+A_LOWER_BAY_LINK_EXTRA_MS = 100
 ROUTE_TRACE_INTERVAL_MS = 100
 ROUTE_TRACE_MAX_MESSAGES = 96
 ROUTE_TRACE_FILE = "last_route.log"
@@ -73,15 +136,16 @@ class HallSensor:
         self.baseline = self.volts()
         return self.baseline
 
-    def classify(self):
+    def classify(self, threshold_v=None):
         """Return ("N" | "S" | None, volts)."""
         if self.baseline is None:
             raise ValueError("Calibrate the Hall sensor before classifying")
+        threshold = self.threshold_v if threshold_v is None else threshold_v
         volts = self.volts()
         change = volts - self.baseline
-        if change >= self.threshold_v:
+        if change >= threshold:
             return "N", volts
-        if change <= -self.threshold_v:
+        if change <= -threshold:
             return "S", volts
         return None, volts
 
@@ -109,7 +173,8 @@ class _HallApproach:
             drive.stop()
             if elapsed < HALL_SETTLE_MS:
                 return None
-            self.controller.hall_reading = self.controller.hall.classify()
+            self.controller.hall_reading = self.controller.hall.classify(
+                threshold_v=self.controller.hall_threshold())
             polarity, volts = self.controller.hall_reading
             self.controller._hall_status("read %.3f V: %s" % (volts, polarity or "no magnet"))
             self.phase, self.started, self.label = "BACK", now, "HALL BACK"
@@ -120,7 +185,54 @@ class _HallApproach:
             return None
         # Hand over to the original bay-end decision (pick up or next bay).
         self.controller.action = None
-        return common.RouteController._at_spur_end(self.controller, now, self.reverse_powered)
+        return self.controller._decide_spur_end(now, self.reverse_powered)
+
+
+class _UpperExit(common._UpperAExit):
+    """The A-upper exit, but its pivot stops on line AU_EXIT_LINE (skips the adjacent one)."""
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.pivot is None and self.samples >= core.MARKER_CONFIRMATIONS:
+            self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
+                                     line_number=AU_EXIT_LINE,
+                                     merge_ms=core.TURN_180_MERGE_MS,
+                                     timeout_ms=core.TURN_180_TIMEOUT_MS)
+        return common._UpperAExit.step(self, drive, clock, now, pattern, output)
+
+
+class _PairCrossingGate:
+    """A fresh crossing: both sides clear, then each side lit within the window."""
+
+    def __init__(self, window=None):
+        self.window = DESCENT_PAIR_WINDOW_SAMPLES if window is None else window
+        self.armed = False
+        self.clear = 0
+        self.tick = 0
+        self.left_at = None
+        self.right_at = None
+
+    def observe(self, pattern):
+        self.tick += 1
+        left, right = pattern[2:]
+        if not (left or right):
+            self.clear = min(self.clear + 1, core.SIDE_CONFIRMATIONS)
+            if self.clear == core.SIDE_CONFIRMATIONS:
+                self.armed = True
+                self.left_at = self.right_at = None
+            return False
+        self.clear = 0
+        if not self.armed:
+            return False
+        if left:
+            self.left_at = self.tick
+        if right:
+            self.right_at = self.tick
+        if (self.left_at is not None and self.right_at is not None
+                and abs(self.left_at - self.right_at) <= self.window):
+            self.armed = False
+            self.left_at = self.right_at = None
+            return True
+        return False
 
 
 class _RecordingDrive:
@@ -140,6 +252,23 @@ class _RecordingDrive:
     def stop(self):
         self.drive.stop()
         self.last = (0, 0)
+
+    def __getattr__(self, name):
+        return getattr(self.drive, name)
+
+
+class _BiasDrive:
+    """Add +bias/2 to the left wheel and -bias/2 to the right, clamped to -1..1."""
+
+    def __init__(self, drive, bias):
+        self.drive = drive
+        self.half = bias / 2
+
+    def write(self, left, right):
+        self.drive.write(max(-1, min(1, left + self.half)), max(-1, min(1, right - self.half)))
+
+    def stop(self):
+        self.drive.stop()
 
     def __getattr__(self, name):
         return getattr(self.drive, name)
@@ -189,6 +318,7 @@ class PolarityMixin:
         self.delivery_side = None
         self.cross = False
         self.hall_reading = None
+        self.delivered = False
 
     def _set_side(self, side):
         for name, value in _side_geometry(side).items():
@@ -198,11 +328,86 @@ class PolarityMixin:
         if (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
                 and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
             action = _ExtraTurn(action, UPPER_PICKUP_EXIT_EXTRA_MS)
+        elif (self.upper and self.profile["rack"] == "B" and self.stage == "SPUR_IN"
+              and self.pickup_commanded and next_stage == "SPUR_EXIT"):
+            # B upper mirrors A upper after a pickup: grip, reverse to the centre line,
+            # advance, pivot (RIGHT via the mirror) skipping the adjacent line, extra turn.
+            node = action
+            while node is not None and not hasattr(node, "motion_factory"):
+                node = getattr(node, "action", None) or getattr(node, "then", None)
+            if node is not None:
+                node.motion_factory = _UpperExit
+                next_stage = "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE"
+                action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
+        elif (self.upper and self.profile["rack"] == "A" and self.stage == "SPUR_IN"
+              and self.pickup_commanded and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
+            # A-upper exit: grip, reverse to the centre line, advance, pivot LEFT.
+            grip = getattr(action, "then", action)  # Unwrap a forward approach.
+            if getattr(grip, "motion_factory", None) is common._UpperAExit:
+                grip.motion_factory = _UpperExit
+            action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
         common.RouteController._begin(self, action, next_stage)
+
+    def _bay_link(self, side, now):
+        action = common.RouteController._bay_link(self, side, now)
+        if self.profile["name"] in ("A lower", "B lower") and A_LOWER_BAY_LINK_EXTRA_MS:
+            link = getattr(action, "link", action)  # Unwrap a trim wrapper if present.
+            if not isinstance(link, core._BayLink):
+                link = action
+            link.forward_ms += A_LOWER_BAY_LINK_EXTRA_MS
+            if link.forward_ms >= core.BAY_LINK_FORWARD_TIMEOUT_MS:
+                raise ValueError("A-lower bay-link advance exceeds its timeout")
+            self.output("%s: bay-link advance %d ms" % (self.profile["name"], link.forward_ms))
+        return action
 
     def _hall_status(self, status):
         self.output("Hall bay %s | baseline %.3f V | %s" % (
             self.slots[self.bay - 1], self.hall.baseline, status))
+
+    def _decide_spur_end(self, now, reversing):
+        result = common.RouteController._at_spur_end(self, now, reversing)
+        if (self.upper and self.bay == 6 and not self.pickup_commanded
+                and self.next_stage == "SPUR_EXIT" and self.terminal is None):
+            # Empty upper rack: the lower-rack 180 turn counts the wrong lines on the
+            # upper crossroads and spun 360 (26 Nov). Use the upper reverse-to-centre-
+            # line exit instead (mirrored for B), with the extra turn.
+            exit_action = self._reflect(_UpperExit(now), self.spur_side == "RIGHT")
+            self.action = _ExtraTurn(exit_action, AU_EXIT_EXTRA_MS)
+            self.next_stage = "COUNT_DOWN_ROWS"
+            self.drive.stop()
+            self.output("Empty upper rack: reverse to the centre line, then turn to the ramp")
+        return result
+
+    def _observe_spur_end(self, pattern, now):
+        if self.upper and UPPER_RIGHT_ONLY_END_MS:
+            if tuple(pattern[:2]) == (0, 1):
+                if getattr(self, "right_only_since", None) is None:
+                    self.right_only_since = now
+                elif self.clock.diff_ms(now, self.right_only_since) >= UPPER_RIGHT_ONLY_END_MS:
+                    self.right_only_since = None
+                    self.output("Upper bay: front-right only for %d ms; treating as the bay end" %
+                                UPPER_RIGHT_ONLY_END_MS)
+                    self.drive.stop()
+                    return True
+            else:
+                self.right_only_since = None
+        result = common.RouteController._observe_spur_end(self, pattern, now)
+        if (self.upper and UPPER_END_ON_ONE_FRONT and result is None
+                and self.spur_end_armed and not (pattern[0] and pattern[1])):
+            self.drive.stop()
+            return True
+        if (self.upper and result is False
+                and self.end_samples >= UPPER_SPUR_END_CONFIRMATIONS):
+            return True
+        return result
+
+    def _reset(self, now):
+        common.RouteController._reset(self, now)
+        if self.upper:
+            self.crossing = _PairCrossingGate()
+
+    def hall_threshold(self):
+        return HALL_THRESHOLD_UPPER_V if self.upper else HALL_THRESHOLD_V
 
     def _at_spur_end(self, now):
         self._hall_status("triggered; awaiting reading")
@@ -211,7 +416,7 @@ class PolarityMixin:
         return None
 
     def _detect(self, name):
-        polarity, volts = self.hall_reading or self.hall.classify()
+        polarity, volts = self.hall_reading or self.hall.classify(threshold_v=self.hall_threshold())
         self.output("%s Hall %.3f V (baseline %.3f V): %s" % (
             name, volts, self.hall.baseline,
             {"N": "NORTH", "S": "SOUTH"}.get(polarity, "no magnet")))
@@ -247,11 +452,43 @@ class PolarityMixin:
         if (self.stage == "LOADING_FORWARD" and stage == "TO_HOME_CORNER"
                 and self.delivery_side is not None):
             self.free[self.delivery_side].remove(self.destination)
+            self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
 
     def _follow(self, pattern, now):
         stage = self.stage
+        if (POLARITY_MAIN_DUTY and stage in MAIN_LINE_STAGES
+                and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",))):
+            drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            core.MAIN_FOLLOW_DUTY = POLARITY_MAIN_DUTY
+            try:
+                return self._follow_inner(pattern, now)
+            finally:
+                self.drive, core.MAIN_FOLLOW_DUTY = drive, duty
+        return self._follow_inner(pattern, now)
+
+    def _follow_inner(self, pattern, now):
+        stage = self.stage
+        if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
+            drive, duty = self.drive, self.profile["ramp_duty"]
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            self.profile["ramp_duty"] = RAMP_CLIMB_DUTY
+            try:
+                return common.RouteController._follow(self, pattern, now)
+            finally:
+                self.drive, self.profile["ramp_duty"] = drive, duty
+        if (stage == "SPUR_IN" and self.profile["name"] in ("A lower", "B lower")
+                and A_LOWER_BAY_RIGHT_BIAS):
+            # Slightly right into A-lower bays, mirrored (left) into B-lower bays.
+            bias = A_LOWER_BAY_RIGHT_BIAS if self.profile["name"] == "A lower" else -A_LOWER_BAY_RIGHT_BIAS
+            drive = self.drive
+            self.drive = _BiasDrive(drive, bias)
+            try:
+                return common.RouteController._follow(self, pattern, now)
+            finally:
+                self.drive = drive
         if stage not in ("TO_CROSS_CORNER", "TO_REENTRY_CORNER"):
             return common.RouteController._follow(self, pattern, now)
         # Treat it exactly like the existing home-corner approach (no recovery arc).
@@ -307,6 +544,118 @@ ROUTE_BASES = (_a_lower_class(), a_upper_test.CompetitionController,
                b_lower_test.CompetitionController, b_upper_test.CompetitionController)
 
 
+class TrafficLight:
+    """Green while the TSOP4838 has produced an IR edge within IR_GREEN_HOLD_MS."""
+
+    def __init__(self, pin, clock, hold_ms=IR_GREEN_HOLD_MS):
+        self.clock = clock
+        self.hold_ms = hold_ms
+        self.last_edge = None
+        pin.irq(trigger=pin.IRQ_FALLING, handler=self._on_edge)
+
+    def _on_edge(self, pin):
+        self.last_edge = self.clock.now_ms()
+
+    def is_green(self):
+        edge = self.last_edge
+        return edge is not None and self.clock.diff_ms(self.clock.now_ms(), edge) < self.hold_ms
+
+
+class Indicators:
+    """Amber flashes; red shows a carried north box, green a carried south box."""
+
+    def __init__(self, red, green, amber, clock):
+        self.red, self.green, self.amber, self.clock = red, green, amber, clock
+
+    def update(self, carrying):
+        self.amber.value(1 if (self.clock.now_ms() // AMBER_FLASH_MS) % 2 == 0 else 0)
+        self.red.value(1 if carrying == "N" else 0)
+        self.green.value(1 if carrying == "S" else 0)
+
+    def off(self):
+        for led in (self.red, self.green, self.amber):
+            led.value(0)
+
+
+def board_indicators():
+    from machine import Pin
+    return Indicators(Pin(RED_LED_GPIO, Pin.OUT, value=0), Pin(GREEN_LED_GPIO, Pin.OUT, value=0),
+                      Pin(AMBER_LED_GPIO, Pin.OUT, value=0), core.SystemClock())
+
+
+def tilt_to(gripper, angle):
+    """Set the tilt servo angle if this gripper has one (0 = up, 15 = down)."""
+    command = getattr(gripper, "_tilt", None)
+    if command is not None:
+        command(angle)
+
+
+def ir_gated(route_class):
+    """A route whose start waits with the wheels stopped: for the green light if
+    USE_IR_TRAFFIC_LIGHT, otherwise a fixed RAMP_WAIT_MS."""
+
+    class IrGatedRoute(route_class):
+        def __init__(self, *args, light=None, **kwargs):
+            route_class.__init__(self, *args, **kwargs)
+            if light is None and USE_IR_TRAFFIC_LIGHT:
+                light = board_traffic_light()
+            self.light = light
+            self.ir_waiting = False
+            self.wait_started = None
+            self.leds = None
+
+        def carrying(self):
+            if not self.pickup_commanded or self.delivered:
+                return None
+            return self.polarity
+            self.ir_pattern = None
+
+        def start(self, pattern):
+            self.drive.stop()
+            self.ir_waiting = True
+            self.wait_started = self.clock.now_ms()
+            if USE_IR_TRAFFIC_LIGHT:
+                tilt_to(self.gripper, IR_TILT_DEG)
+                self.output("Waiting for the green light (IR tilt %d deg)" % IR_TILT_DEG)
+            else:
+                self.output("Waiting %d ms before the ramp" % RAMP_WAIT_MS)
+            return None
+
+        def step(self, pattern):
+            result = self._gated_step(pattern)
+            if self.leds is not None:
+                if result is None:
+                    self.leds.update(self.carrying())  # Amber flashes while running.
+                else:
+                    self.leds.off()
+            return result
+
+        def _gated_step(self, pattern):
+            if not self.ir_waiting:
+                return route_class.step(self, pattern)
+            if self.terminal is not None:
+                return self.terminal
+            self.drive.stop()
+            if USE_IR_TRAFFIC_LIGHT:
+                if not self.light.is_green():
+                    return None
+                core._tilt(self.gripper, "tilt_down")
+                self.output("Green light: going up the ramp")
+            else:
+                if self.clock.diff_ms(self.clock.now_ms(), self.wait_started) < RAMP_WAIT_MS:
+                    return None
+                self.output("Ramp wait over: going up the ramp")
+            self.ir_waiting = False
+            return route_class.start(self, pattern)
+
+    return IrGatedRoute
+
+
+def board_traffic_light():
+    from machine import Pin
+    return TrafficLight(Pin(IR_GPIO, Pin.IN), core.SystemClock())
+
+
 def board_hall_sensor():
     from machine import ADC, Pin
     return HallSensor(ADC(Pin(HALL_GPIO)))
@@ -328,13 +677,19 @@ def polarity_route(base):
 class PolarityMission(mission_module.CompetitionMission):
     """The existing four-round mission with polarity-based pickup and delivery."""
 
-    def __init__(self, drive, clock, gripper, output=print, hall=None):
+    def __init__(self, drive, clock, gripper, output=print, hall=None, light=None, leds=None):
         mission_module.CompetitionMission.__init__(
             self, _RecordingDrive(drive), clock, gripper, output,
-            route_factories=tuple(polarity_route(base) for base in ROUTE_BASES))
+            route_factories=tuple(polarity_route(ROUTE_BASES[i]) for i in ROUND_ROUTES))
         if hall is None:
             hall = board_hall_sensor()
         self.hall = hall
+        if light is None and USE_IR_TRAFFIC_LIGHT:
+            light = board_traffic_light()
+        self.light = light
+        self.wait_started = None
+        self.leds = board_indicators() if leds is None else leds
+        self.pending_round = None
         gripper.open_deg = POLARITY_GRIPPER_OPEN_DEG
         core.TURN_180_TIMEOUT_MS = POLARITY_TURN_180_TIMEOUT_MS  # This mission's run only.
         self.free = {side: list(names) for side, names in SIDE_LOADINGS.items()}
@@ -346,6 +701,19 @@ class PolarityMission(mission_module.CompetitionMission):
         return self.drive
 
     def _begin_round(self, pattern, from_ramp=False):
+        if (self.round_index in UPPER_ROUND_INDEXES and self.pending_round is None
+                and not (USE_IR_TRAFFIC_LIGHT and self.light.is_green())):
+            # Facing the ramp and the traffic light: hold before going up.
+            self.drive.stop()
+            tilt_to(self.gripper, IR_TILT_DEG)
+            self.pending_round = (pattern, from_ramp)
+            self.state = "WAIT_GREEN"
+            self.wait_started = self.clock.now_ms()
+            self.output("ROUND %d/4: %s before the ramp" % (
+                self.round_index + 1, "waiting for the green light" if USE_IR_TRAFFIC_LIGHT
+                else "waiting %d ms" % RAMP_WAIT_MS))
+            return None
+        self.pending_round = None
         self.current = self.factories[self.round_index](
             self.drive, self.clock, self.gripper, self.output, hall=self.hall, free=self.free)
         self.state = "RUN_ROUND"
@@ -363,6 +731,42 @@ class PolarityMission(mission_module.CompetitionMission):
         self.output("Hall baseline %.3f V (keep boxes away from the sensor at start)" % baseline)
         return mission_module.CompetitionMission.start(self, pattern)
 
+    def carrying(self):
+        """Polarity of the box held now, or None."""
+        c = self.current
+        if c is None or not c.pickup_commanded or c.delivered:
+            return None
+        return c.polarity
+
+    def step(self, pattern):
+        result = mission_module.CompetitionMission.step(self, pattern)
+        if self.terminal is None:
+            self.leds.update(self.carrying())
+        return result
+
+    def stop(self, message="Competition stopped"):
+        try:
+            return mission_module.CompetitionMission.stop(self, message)
+        finally:
+            self.leds.off()
+
+    def _step(self, pattern):
+        if self.state != "WAIT_GREEN" or self.terminal is not None:
+            return mission_module.CompetitionMission._step(self, pattern)
+        self.drive.stop()
+        if USE_IR_TRAFFIC_LIGHT:
+            if not self.light.is_green():
+                return None
+            self.output("Green light: going up the ramp")
+        else:
+            if self.clock.diff_ms(self.clock.now_ms(), self.wait_started) < RAMP_WAIT_MS:
+                return None
+            self.output("Ramp wait over: going up the ramp")
+        core._tilt(self.gripper, "tilt_down")
+        pattern_at_wait, from_ramp = self.pending_round
+        self.pending_round = (pattern_at_wait, from_ramp, "released")
+        return self._begin_round(tuple(pattern), from_ramp)
+
     def _finish_mission(self):
         remaining = [name for side in SIDE_LOADINGS for name in self.free[side]]
         if remaining:
@@ -373,10 +777,12 @@ class PolarityMission(mission_module.CompetitionMission):
 
     def _make_home_reset(self, now):
         side = "LEFT" if self.current.rack == "A" else "RIGHT"
-        return mission_module._HomeReset(side, now, reverse_to_start=self.round_index != 0)
+        # Before A upper, stop facing the ramp; otherwise reverse into the box at 1111.
+        return mission_module._HomeReset(side, now,
+                                         reverse_to_start=self.round_index + 1 != FROM_RAMP_ROUND)
 
     def _after_home_reset(self, pattern, now):
-        if self.round_index != 0:
+        if self.round_index + 1 != FROM_RAMP_ROUND:
             return mission_module.CompetitionMission._after_home_reset(self, pattern, now)
         self.reset = None
         self.round_index += 1

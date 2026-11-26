@@ -109,8 +109,16 @@ class PortedRoutesTests(unittest.TestCase):
                     rig.controller.start_from_ramp((1, 1, 1, 1))
                 self.assertEqual(rig.controller.stage, "AU1_LOCK")
                 rig.until(lambda: rig.controller.stage == "COUNT_FIRST")
-                for n in range(1, (bay or 6) + 1):
+                for n in range(1, (bay or 6) + (0 if bay is None else 1)):
                     rig.visit(n, take=(n == bay))
+                if bay is None:
+                    # Empty upper rack: reverse to the centre line, then turn to the ramp.
+                    c = rig.controller
+                    rig.line_end()
+                    rig.until(lambda: c.action is not None and "AU REVERSE" in c.action.label)
+                    rig.feed("1110", core.MARKER_CONFIRMATIONS)
+                    rig.until(lambda: "PIVOT" in c.action.label)
+                    rig.exit_pivot_to("COUNT_DOWN_ROWS")
                 self.assertEqual(rig.controller.pickup_commanded, bay is not None)
                 self.assertIn("route test complete", loading_and_home(rig))
                 runs.append((rig.commands, rig.servo, rig.controller.destination))

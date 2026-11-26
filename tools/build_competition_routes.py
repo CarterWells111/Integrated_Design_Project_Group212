@@ -144,8 +144,10 @@ ROUTE_LABEL = "%s1%s..%s6%s -> %s -> home" % (
     if route == "a_upper":
         polarity_source, unused = section("Competition/polarity_competition.py", include=(
             "POLARITY_REVISION", "HALL_GPIO", "HALL_THRESHOLD_V", "HALL_SAMPLES", "HALL_VREF",
-            "POLARITY_SIDE", "HALL_APPROACH_MS", "HALL_SETTLE_MS", "POLARITY_GRIPPER_OPEN_DEG",
+            "POLARITY_SIDE", "HALL_THRESHOLD_UPPER_V", "UPPER_SPUR_END_CONFIRMATIONS", "UPPER_END_ON_ONE_FRONT", "UPPER_RIGHT_ONLY_END_MS", "DESCENT_PAIR_WINDOW_SAMPLES", "_PairCrossingGate", "HALL_APPROACH_MS", "HALL_SETTLE_MS", "POLARITY_GRIPPER_OPEN_DEG",
             "POLARITY_TURN_180_TIMEOUT_MS", "POLARITY_RAMP_DUTY", "UPPER_PICKUP_EXIT_EXTRA_MS",
+            "RAMP_CLIMB_DUTY", "RAMP_CLIMB_STAGES", "POLARITY_MAIN_DUTY", "MAIN_LINE_STAGES",
+            "AU_EXIT_EXTRA_MS", "AU_EXIT_LINE", "_UpperExit", "A_LOWER_BAY_RIGHT_BIAS", "A_LOWER_BAY_LINK_EXTRA_MS", "_BiasDrive",
             "BUTTON_GPIO", "BUTTON_DEBOUNCE_MS", "ROUTE_TRACE_INTERVAL_MS", "ROUTE_TRACE_MAX_MESSAGES",
             "ROUTE_TRACE_FILE", "SIDE_LOADINGS", "HallSensor", "_HallApproach", "_ExtraTurn",
             "_RecordingDrive", "_side_geometry", "PolarityMixin", "polarity_route",
@@ -156,9 +158,10 @@ ROUTE_LABEL = "%s1%s..%s6%s -> %s -> home" % (
         settings = settings.replace("FULL_AL_ROUTE = True", "FULL_AL_ROUTE = False")
         settings = settings.replace('PROFILE["destination"])', '"polarity loading")')
         polarity_source, unused = section("Competition/polarity_competition.py", include=(
-            "HALL_GPIO", "HALL_THRESHOLD_V", "HALL_SAMPLES", "HALL_VREF", "POLARITY_SIDE",
+            "HALL_GPIO", "HALL_THRESHOLD_V", "HALL_SAMPLES", "HALL_VREF", "POLARITY_SIDE", "HALL_THRESHOLD_UPPER_V", "UPPER_SPUR_END_CONFIRMATIONS", "UPPER_END_ON_ONE_FRONT", "UPPER_RIGHT_ONLY_END_MS", "DESCENT_PAIR_WINDOW_SAMPLES", "_PairCrossingGate",
             "HALL_APPROACH_MS", "HALL_SETTLE_MS",
-            "UPPER_PICKUP_EXIT_EXTRA_MS", "SIDE_LOADINGS",
+            "UPPER_PICKUP_EXIT_EXTRA_MS", "SIDE_LOADINGS", "RAMP_CLIMB_DUTY", "RAMP_CLIMB_STAGES", "POLARITY_MAIN_DUTY", "MAIN_LINE_STAGES",
+            "AU_EXIT_EXTRA_MS", "AU_EXIT_LINE", "_UpperExit", "A_LOWER_BAY_RIGHT_BIAS", "A_LOWER_BAY_LINK_EXTRA_MS", "_BiasDrive",
             "HallSensor", "_HallApproach", "_RecordingDrive", "_ExtraTurn",
             "_side_geometry", "PolarityMixin"))
         settings += ('\nTEST_REVISION += " | first-left-area-hall-approach"\n'
