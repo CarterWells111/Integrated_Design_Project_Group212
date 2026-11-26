@@ -16,6 +16,28 @@ The full delivery mission and the separate 16 November line-test program run in 
 | Indicators | Red for north and green for south, with mutually exclusive outputs and configurable amber behaviour. | Verify isolated outputs and confirm the amber policy for the start area. |
 | Optional traffic-light scoring | Pending. | Confirm the course IR receiver and signal before implementing or testing it. |
 
+## Polarity mission vehicle tuning (26 November 2026)
+
+Changes from A-upper vehicle runs, each traced from the saved route log:
+
+- Max-speed mode added but switched off (`MAX_SPEED_MODE = False`): full-speed
+  pivots overturned the robot. Tuned speeds restored.
+- Gripper close angle 201 degrees (194 and 198 were too loose); carry tilt 10.
+- Upper rows and descent steer harder (`UPPER_DESCENT_STEER = 0.20`) after the
+  robot lost the line coming down with a box.
+- Descent: turn at the second crossing (box top edge, then the bottom line). A
+  box edge already under the side sensors counts as the first crossing.
+- Leaving home on upper rounds: cross the start box's side edge before looking
+  for the outer corner (it turned too early).
+- Upper bay exit: each wheel reverses until its own side sensor is on the
+  centre line (square-up, 1.5 s once one side arrives, then turn anyway); the
+  reverse is allowed 7 s (4 s timed out with a box).
+- IR traffic light gate on.
+
+Verification: `python -m unittest discover -s tests -v` passed 454 tests;
+`python -m tools.simulate` finished DONE with 2 deliveries; bundles match their
+sources. The latest exit changes are not yet vehicle-verified.
+
 ## Mirrored route integration (local, 25 November 2026)
 
 - The A upper full-test button entry now calibrates the physical Hall ADC and uses the joint mission's A upper polarity route, five-second ramp lock, probe, pickup and delivery decisions. A fresh isolated run starts with all loading areas free and ends at home after this round. Synthetic A2U South, A6U North and all-empty runs matched the joint controller's wheel and servo histories and destination. All 417 desktop tests passed. The Pico imported the staged standalone script, verified both installed files and rebooted to the A upper Hall test GP22 prompt. Vehicle validation is pending.

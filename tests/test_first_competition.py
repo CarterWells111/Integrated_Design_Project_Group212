@@ -406,6 +406,7 @@ print('Single shared core:', mode)
               patch.object(core, "ServoGripper", return_value=rig) as servo,
               patch.object(polarity.common, "run_route", side_effect=run_route),
               patch.object(polarity, "_save_route_trace", side_effect=save_trace),
+              patch.object(polarity, "MAX_SPEED_MODE", False),  # Keep tuned speeds in tests.
               patch("builtins.print", side_effect=print_while_stopped)):
             core.board_main()
 

@@ -116,7 +116,7 @@ class PortedRoutesTests(unittest.TestCase):
                     c = rig.controller
                     rig.line_end()
                     rig.until(lambda: c.action is not None and "AU REVERSE" in c.action.label)
-                    rig.feed("1110", core.MARKER_CONFIRMATIONS)
+                    rig.feed("1111", core.MARKER_CONFIRMATIONS)
                     rig.until(lambda: "PIVOT" in c.action.label)
                     rig.exit_pivot_to("COUNT_DOWN_ROWS")
                 self.assertEqual(rig.controller.pickup_commanded, bay is not None)

@@ -1991,7 +1991,21 @@ UPPER_END_ON_ONE_FRONT = False
 
 UPPER_RIGHT_ONLY_END_MS = 3000
 
+UPPER_SPUR_MIN_MS = 400
+
 DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
+
+DESCENT_TURN_AT_FIRST_CROSSING = False
+
+BOX_EDGE_COUNTS_IN_PROGRESS = True
+
+EXIT_BOX_EDGE_BEFORE_CORNER = True
+
+DESCENT_STAGES = ("TO_BOX_EDGE", "BOX_RETURN_CLEAR", "TO_RAMP_BASE")
+
+UPPER_DESCENT_STEER = 0.20
+
+UPPER_DESCENT_STEER_STAGES = ("COUNT_DOWN_ROWS",) + DESCENT_STAGES
 
 HALL_SAMPLES = 16
 
@@ -2009,6 +2023,10 @@ RAMP_CLIMB_STAGES = ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR
 
 POLARITY_MAIN_DUTY = 1.0
 
+MAX_SPEED_MODE = False
+
+MAX_MODE_PIVOT_DUTY = 0.70
+
 MAIN_LINE_STAGES = ("DEPART", "TO_FIRST_CORNER", "COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING",
                     "TO_OUTER_CORNER", "COUNT_OUTER_LOADING", "TO_HOME_CORNER", "TO_FINISH",
                     "TO_CROSS_CORNER", "TO_REENTRY_CORNER")
@@ -2019,7 +2037,18 @@ AU_EXIT_EXTRA_MS = 150
 
 AU_EXIT_LINE = 2
 
+UPPER_EXIT_SQUARE_UP = True
+
+UPPER_EXIT_SQUARE_UP_MS = 1500
+
+UPPER_EXIT_REVERSE_TIMEOUT_MS = 7000
+
 A_LOWER_BAY_RIGHT_BIAS = 0.10
+
+A_UPPER_BAY_LEFT_BIAS = 0.15
+
+BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": -A_LOWER_BAY_RIGHT_BIAS,
+                  "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_UPPER_BAY_LEFT_BIAS}
 
 A_LOWER_BAY_LINK_EXTRA_MS = 100
 
@@ -2096,9 +2125,43 @@ class _HallApproach:
         return self.controller._decide_spur_end(now, self.reverse_powered)
 
 class _UpperExit(common._UpperAExit):
-    """The A-upper exit, but its pivot stops on line AU_EXIT_LINE (skips the adjacent one)."""
+    """The A-upper exit: square up on the centre line (each wheel stops on its own side
+    sensor), then advance and pivot, stopping on line AU_EXIT_LINE (skips the adjacent one)."""
+
+    def __init__(self, now):
+        common._UpperAExit.__init__(self, now)
+        self.left_samples = 0
+        self.right_samples = 0
+        self.left_done = False
+        self.right_done = False
+        self.first_side_at = None
 
     def step(self, drive, clock, now, pattern, output):
+        if UPPER_EXIT_SQUARE_UP and self.samples < core.MARKER_CONFIRMATIONS:
+            if self.first_side_at is None and (
+                    clock.diff_ms(now, self.started) >= UPPER_EXIT_REVERSE_TIMEOUT_MS):
+                return "A upper reverse timed out before main-line confirmation; stopped"
+            if (self.first_side_at is not None
+                    and clock.diff_ms(now, self.first_side_at) >= UPPER_EXIT_SQUARE_UP_MS):
+                drive.stop()
+                self.samples = core.MARKER_CONFIRMATIONS
+                output("Upper exit: one side on the centre line; square-up time up, turning")
+                return None
+            left, right = pattern[2], pattern[3]
+            self.left_samples = self.left_samples + 1 if left else 0
+            self.right_samples = self.right_samples + 1 if right else 0
+            self.left_done = self.left_done or self.left_samples >= core.MARKER_CONFIRMATIONS
+            self.right_done = self.right_done or self.right_samples >= core.MARKER_CONFIRMATIONS
+            if self.first_side_at is None and (self.left_done or self.right_done):
+                self.first_side_at = now
+            if self.left_done and self.right_done:
+                drive.stop()
+                self.samples = core.MARKER_CONFIRMATIONS  # Squared up: advance and pivot next.
+                output("Upper exit: both side sensors on the centre line")
+            else:
+                drive.write(0 if self.left_done else -core.REVERSE_DUTY,
+                            0 if self.right_done else -core.REVERSE_DUTY)
+            return None
         if self.pivot is None and self.samples >= core.MARKER_CONFIRMATIONS:
             self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
                                      line_number=AU_EXIT_LINE,
@@ -2292,6 +2355,9 @@ class PolarityMixin:
                     return True
             else:
                 self.right_only_since = None
+        if (self.upper and not (pattern[0] or pattern[1]) and not self.spur_end_armed
+                and self.spur_pair_seen and self.spur_visible_ms >= UPPER_SPUR_MIN_MS):
+            self.spur_end_armed = True  # Short upper bay line: enough on-line travel.
         result = common.RouteController._observe_spur_end(self, pattern, now)
         if (self.upper and UPPER_END_ON_ONE_FRONT and result is None
                 and self.spur_end_armed and not (pattern[0] and pattern[1])):
@@ -2343,6 +2409,8 @@ class PolarityMixin:
         return True
 
     def _stage(self, stage, now):
+        if stage == "TO_BOX_EDGE" and DESCENT_TURN_AT_FIRST_CROSSING:
+            stage = "TO_RAMP_BASE"  # Turn at the first crossing on the way down.
         if stage == "SPUR_IN" and self.hall is not None:
             self._hall_status("entered; awaiting line end")
         if stage == "COUNT_LOADING":
@@ -2356,6 +2424,11 @@ class PolarityMixin:
             self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
+        if stage == "TO_OUTER_CORNER":
+            self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
+            self.box_exit_gate = _PairCrossingGate()
+        if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS:
+            self.crossing.armed = True  # Side sensors on now = the box edge.
 
     def _follow(self, pattern, now):
         stage = self.stage
@@ -2372,6 +2445,20 @@ class PolarityMixin:
 
     def _follow_inner(self, pattern, now):
         stage = self.stage
+        if self.upper and stage in DESCENT_STAGES and not (pattern[0] or pattern[1]):
+            self.last_front_side = None  # No recovery pivot: drive on to the baseline.
+        if self.upper and stage in UPPER_DESCENT_STEER_STAGES and UPPER_DESCENT_STEER:
+            drive, steer = self.drive, core.ONE_SIDE_STEER
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            core.ONE_SIDE_STEER = UPPER_DESCENT_STEER
+            try:
+                return self._follow_steered(pattern, now)
+            finally:
+                self.drive, core.ONE_SIDE_STEER = drive, steer
+        return self._follow_steered(pattern, now)
+
+    def _follow_steered(self, pattern, now):
+        stage = self.stage
         if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
             drive, duty = self.drive, self.profile["ramp_duty"]
             self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
@@ -2380,10 +2467,9 @@ class PolarityMixin:
                 return common.RouteController._follow(self, pattern, now)
             finally:
                 self.drive, self.profile["ramp_duty"] = drive, duty
-        if (stage == "SPUR_IN" and self.profile["name"] in ("A lower", "B lower")
-                and A_LOWER_BAY_RIGHT_BIAS):
-            # Slightly right into A-lower bays, mirrored (left) into B-lower bays.
-            bias = A_LOWER_BAY_RIGHT_BIAS if self.profile["name"] == "A lower" else -A_LOWER_BAY_RIGHT_BIAS
+        bias = BAY_ENTRY_BIAS.get(self.profile["name"], 0) if stage == "SPUR_IN" else 0
+        if bias:
+            # Per-rack steer into the bays (see BAY_ENTRY_BIAS).
             drive = self.drive
             self.drive = _BiasDrive(drive, bias)
             try:
@@ -2400,6 +2486,19 @@ class PolarityMixin:
             self.stage = stage
 
     def _step(self, pattern):
+        if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
+                and self.action is None and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            # Still inside the start box: follow until the box edge has been crossed.
+            now = self.clock.now_ms()
+            self.previous_now = now
+            if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
+                return self.stop("TO_OUTER_CORNER stage timed out; stopped")
+            if self.box_exit_gate.observe(pattern):
+                self.box_exit_seen = True
+                self.corner_samples = 0
+                self.output("Start box edge crossed: now looking for the corner")
+            return self._follow(pattern, now)
         if (self.stage not in ("TO_CROSS_CORNER", "TO_REENTRY_CORNER") or self.action is not None
                 or self.terminal is not None or len(pattern) != 4
                 or any(type(v) is not int or v not in (0, 1) for v in pattern)):

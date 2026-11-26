@@ -39,10 +39,33 @@ UPPER_END_ON_ONE_FRONT = False
 # Upper racks: front-right alone on the line (front-left off) for this long counts as
 # the bay end, then the usual Hall read / reverse follows (26 Nov).
 UPPER_RIGHT_ONLY_END_MS = 3000
+# Upper bay lines are short: A3U gave only ~750 ms on the line, under the 800 ms
+# PICKUP_SPUR_MIN_MS, so its end never counted (26 Nov). Upper racks arm sooner.
+UPPER_SPUR_MIN_MS = 400
 # Upper descent home: count the box-edge and baseline crossings when each side sensor
 # lights within this many readings of the other (the robot comes off the ramp at an
 # angle, so both sides are rarely on together; 26 Nov).
 DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
+# Coming down the ramp the line crosses the start box's top edge, then reaches the
+# bottom line through the middle of the box, where it turns. Turning at the first
+# crossing followed the box edge instead (26 Nov), so keep the two-crossing sequence.
+DESCENT_TURN_AT_FIRST_CROSSING = False
+# The box edge can already be under the side sensors when the last upper row has been
+# counted, and requiring a clear gap first skipped it, so the main line was taken as the
+# box edge (26 Nov). Count a crossing already in progress as the box edge.
+BOX_EDGE_COUNTS_IN_PROGRESS = True
+# After the home pivot the robot is still inside the start box: cross the box's side
+# edge again before looking for the outer corner (26 Nov: it turned left too early).
+EXIT_BOX_EDGE_BEFORE_CORNER = True
+# On the way down the ramp line ends at the home baseline before the side sensors reach
+# it. Drive straight when the fronts go dark there instead of pivoting to recover the
+# line (26 Nov: it spun back and forth and never turned).
+DESCENT_STAGES = ("TO_BOX_EDGE", "BOX_RETURN_CLEAR", "TO_RAMP_BASE")
+# Upper rows down to the ramp and the descent: firmer steering (26 Nov: with the box
+# held it rode the left edge at the full 0.12 correction for over a second, lost the
+# line and the recovery pivot never found it). Wheels capped at 1.0.
+UPPER_DESCENT_STEER = 0.20
+UPPER_DESCENT_STEER_STAGES = ("COUNT_DOWN_ROWS",) + DESCENT_STAGES
 HALL_SAMPLES = 16
 HALL_VREF = 3.3
 # The sensor only sees a box within a few cm (25 Nov). At each bay end, drive this
@@ -53,6 +76,10 @@ HALL_SETTLE_MS = 100
 POLARITY_SIDE = {"N": "A", "S": "B"}
 # Gripper open angle for this mission (smaller angles open the claw wider).
 POLARITY_GRIPPER_OPEN_DEG = 180
+# Close angle (bigger = tighter): 191, 194 and 198 were too loose (26 Nov).
+POLARITY_GRIPPER_CLOSED_DEG = 201
+# Carrying a box: tilt only 5 degrees up from down (15 -> 10), not fully up to 0 (26 Nov).
+POLARITY_TILT_CARRY_DEG = 10
 # Turning 180 with a box can be slow: 25 Nov run timed out partway round at 8 s.
 POLARITY_TURN_180_TIMEOUT_MS = 12000
 # Upper racks: 0.60 stalled at the foot of the ramp (25 Nov). Must stay <= 1 - ONE_SIDE_STEER.
@@ -65,6 +92,25 @@ RAMP_CLIMB_STAGES = ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR
 # (26 Nov; was core.MAIN_FOLLOW_DUTY 0.85). Wheels capped at 1.0. Pivots, bay links,
 # reverses, bay entry, Hall reads and dropoff keep their tuned speeds and timings.
 POLARITY_MAIN_DUTY = 1.0
+# Max-speed trial (26 Nov): every drive speed at 1.0 on the vehicle -- line following,
+# pivots, reverses, ramp. Applied only by the button entry (tests keep the tuned
+# speeds). Timings are unchanged, so timed moves cover more distance. Set False to
+# return to the tuned speeds.
+MAX_SPEED_MODE = False  # 26 Nov: full-speed trial overturned pivots and did not work; tuned speeds.
+# ...except pivots: 1.0 overturned (26 Nov). A little faster than the tuned 0.60.
+MAX_MODE_PIVOT_DUTY = 0.70
+
+
+def apply_max_speed():
+    """Set all drive speeds to 1.0 for this run (wheel commands are capped at 1.0)."""
+    global POLARITY_RAMP_DUTY
+    for name in ("FOLLOW_DUTY", "RIGHT_FOLLOW_DUTY", "MAIN_FOLLOW_DUTY",
+                 "REVERSE_DUTY", "BAY_LINK_REVERSE_DUTY", "HOME_RESET_REVERSE_DUTY",
+                 "STRAIGHT_REVERSE_DUTY"):
+        setattr(core, name, 1.0)
+    core.PIVOT_DUTY = MAX_MODE_PIVOT_DUTY
+    core.PHYSICAL_PIVOT_DUTY = MAX_MODE_PIVOT_DUTY  # The drive applies this to every pivot.
+    POLARITY_RAMP_DUTY = 1.0
 MAIN_LINE_STAGES = ("DEPART", "TO_FIRST_CORNER", "COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING",
                     "TO_OUTER_CORNER", "COUNT_OUTER_LOADING", "TO_HOME_CORNER", "TO_FINISH",
                     "TO_CROSS_CORNER", "TO_REENTRY_CORNER")
@@ -76,6 +122,17 @@ AU_EXIT_EXTRA_MS = 150
 # ...and the first line that pivot meets is the adjacent line, so skip it and stop on
 # the second (contacts within TURN_180_MERGE_MS count as one line; 26 Nov).
 AU_EXIT_LINE = 2
+# Reversing out of an upper bay: each wheel keeps reversing until its own side sensor
+# sees the centre line, so the robot squares up on it (26 Nov: it stopped as soon as
+# one side touched the line while crooked, short of the centre line).
+UPPER_EXIT_SQUARE_UP = True
+# Once one side is on the line the other wheel gets its own time to square up; the
+# reverse itself can use almost all of REVERSE_TIMEOUT_MS (26 Nov: 3.85 s of 4 s).
+# If the other side still has not arrived, carry on to the advance and pivot.
+UPPER_EXIT_SQUARE_UP_MS = 1500
+# The reverse out of an upper bay takes about 4 s with a box (26 Nov: 3.85 s, then
+# over 4 s from A3U and stopped still in the bay), so it gets longer than the core 4 s.
+UPPER_EXIT_REVERSE_TIMEOUT_MS = 7000
 # Start/stop push button: GP22 (pin 29) to GND (pin 28), active low.
 BUTTON_GPIO = 22
 BUTTON_DEBOUNCE_MS = 50
@@ -92,9 +149,9 @@ IR_TILT_DEG = 5
 ROUND_ROUTES = (0, 2, 1, 3)
 UPPER_ROUND_INDEXES = (2, 3)  # Rounds 3 and 4 (A upper, B upper) go up the ramp.
 FROM_RAMP_ROUND = 2  # A upper starts from the home pivot straight up the ramp.
-# 26 Nov: the IR receiver saw no pulses from the green light (connection to check),
-# so for now the upper rounds wait a fixed time instead. Set True to wait for green.
-USE_IR_TRAFFIC_LIGHT = False
+# Upper rounds wait for the traffic light's green IR (receiver fixed, 26 Nov). Set False
+# to fall back to a fixed RAMP_WAIT_MS wait.
+USE_IR_TRAFFIC_LIGHT = True
 RAMP_WAIT_MS = 5000
 # Indicator LEDs (active high, schematic sheet 1): red GP17, green GP27, amber GP28.
 # Amber flashes for the whole run; red while carrying a north box, green while
@@ -107,6 +164,12 @@ AMBER_FLASH_MS = 500  # on for this long, then off for this long
 # (split evenly). A lower steers right (left wheel faster, 26 Nov); B lower mirrors it
 # and steers left (right wheel faster).
 A_LOWER_BAY_RIGHT_BIAS = 0.10
+# Upper racks: A upper needs the right wheel 0.15 faster driving into its bays (steer
+# left, 26 Nov); B upper mirrors it (left wheel 0.15 faster).
+A_UPPER_BAY_LEFT_BIAS = 0.15
+# Left-minus-right wheel difference while driving into each bay (SPUR_IN), per rack.
+BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": -A_LOWER_BAY_RIGHT_BIAS,
+                  "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_UPPER_BAY_LEFT_BIAS}
 # Lower racks (A and B): drive this much longer across to the next bay after the
 # bay-link pivot has found the line (26 Nov).
 A_LOWER_BAY_LINK_EXTRA_MS = 100
@@ -189,9 +252,43 @@ class _HallApproach:
 
 
 class _UpperExit(common._UpperAExit):
-    """The A-upper exit, but its pivot stops on line AU_EXIT_LINE (skips the adjacent one)."""
+    """The A-upper exit: square up on the centre line (each wheel stops on its own side
+    sensor), then advance and pivot, stopping on line AU_EXIT_LINE (skips the adjacent one)."""
+
+    def __init__(self, now):
+        common._UpperAExit.__init__(self, now)
+        self.left_samples = 0
+        self.right_samples = 0
+        self.left_done = False
+        self.right_done = False
+        self.first_side_at = None
 
     def step(self, drive, clock, now, pattern, output):
+        if UPPER_EXIT_SQUARE_UP and self.samples < core.MARKER_CONFIRMATIONS:
+            if self.first_side_at is None and (
+                    clock.diff_ms(now, self.started) >= UPPER_EXIT_REVERSE_TIMEOUT_MS):
+                return "A upper reverse timed out before main-line confirmation; stopped"
+            if (self.first_side_at is not None
+                    and clock.diff_ms(now, self.first_side_at) >= UPPER_EXIT_SQUARE_UP_MS):
+                drive.stop()
+                self.samples = core.MARKER_CONFIRMATIONS
+                output("Upper exit: one side on the centre line; square-up time up, turning")
+                return None
+            left, right = pattern[2], pattern[3]
+            self.left_samples = self.left_samples + 1 if left else 0
+            self.right_samples = self.right_samples + 1 if right else 0
+            self.left_done = self.left_done or self.left_samples >= core.MARKER_CONFIRMATIONS
+            self.right_done = self.right_done or self.right_samples >= core.MARKER_CONFIRMATIONS
+            if self.first_side_at is None and (self.left_done or self.right_done):
+                self.first_side_at = now
+            if self.left_done and self.right_done:
+                drive.stop()
+                self.samples = core.MARKER_CONFIRMATIONS  # Squared up: advance and pivot next.
+                output("Upper exit: both side sensors on the centre line")
+            else:
+                drive.write(0 if self.left_done else -core.REVERSE_DUTY,
+                            0 if self.right_done else -core.REVERSE_DUTY)
+            return None
         if self.pivot is None and self.samples >= core.MARKER_CONFIRMATIONS:
             self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
                                      line_number=AU_EXIT_LINE,
@@ -391,6 +488,9 @@ class PolarityMixin:
                     return True
             else:
                 self.right_only_since = None
+        if (self.upper and not (pattern[0] or pattern[1]) and not self.spur_end_armed
+                and self.spur_pair_seen and self.spur_visible_ms >= UPPER_SPUR_MIN_MS):
+            self.spur_end_armed = True  # Short upper bay line: enough on-line travel.
         result = common.RouteController._observe_spur_end(self, pattern, now)
         if (self.upper and UPPER_END_ON_ONE_FRONT and result is None
                 and self.spur_end_armed and not (pattern[0] and pattern[1])):
@@ -442,6 +542,8 @@ class PolarityMixin:
         return True
 
     def _stage(self, stage, now):
+        if stage == "TO_BOX_EDGE" and DESCENT_TURN_AT_FIRST_CROSSING:
+            stage = "TO_RAMP_BASE"  # Turn at the first crossing on the way down.
         if stage == "SPUR_IN" and self.hall is not None:
             self._hall_status("entered; awaiting line end")
         if stage == "COUNT_LOADING":
@@ -455,6 +557,11 @@ class PolarityMixin:
             self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
+        if stage == "TO_OUTER_CORNER":
+            self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
+            self.box_exit_gate = _PairCrossingGate()
+        if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS:
+            self.crossing.armed = True  # Side sensors on now = the box edge.
 
     def _follow(self, pattern, now):
         stage = self.stage
@@ -471,6 +578,20 @@ class PolarityMixin:
 
     def _follow_inner(self, pattern, now):
         stage = self.stage
+        if self.upper and stage in DESCENT_STAGES and not (pattern[0] or pattern[1]):
+            self.last_front_side = None  # No recovery pivot: drive on to the baseline.
+        if self.upper and stage in UPPER_DESCENT_STEER_STAGES and UPPER_DESCENT_STEER:
+            drive, steer = self.drive, core.ONE_SIDE_STEER
+            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            core.ONE_SIDE_STEER = UPPER_DESCENT_STEER
+            try:
+                return self._follow_steered(pattern, now)
+            finally:
+                self.drive, core.ONE_SIDE_STEER = drive, steer
+        return self._follow_steered(pattern, now)
+
+    def _follow_steered(self, pattern, now):
+        stage = self.stage
         if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
             drive, duty = self.drive, self.profile["ramp_duty"]
             self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
@@ -479,10 +600,9 @@ class PolarityMixin:
                 return common.RouteController._follow(self, pattern, now)
             finally:
                 self.drive, self.profile["ramp_duty"] = drive, duty
-        if (stage == "SPUR_IN" and self.profile["name"] in ("A lower", "B lower")
-                and A_LOWER_BAY_RIGHT_BIAS):
-            # Slightly right into A-lower bays, mirrored (left) into B-lower bays.
-            bias = A_LOWER_BAY_RIGHT_BIAS if self.profile["name"] == "A lower" else -A_LOWER_BAY_RIGHT_BIAS
+        bias = BAY_ENTRY_BIAS.get(self.profile["name"], 0) if stage == "SPUR_IN" else 0
+        if bias:
+            # Per-rack steer into the bays (see BAY_ENTRY_BIAS).
             drive = self.drive
             self.drive = _BiasDrive(drive, bias)
             try:
@@ -499,6 +619,19 @@ class PolarityMixin:
             self.stage = stage
 
     def _step(self, pattern):
+        if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
+                and self.action is None and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            # Still inside the start box: follow until the box edge has been crossed.
+            now = self.clock.now_ms()
+            self.previous_now = now
+            if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
+                return self.stop("TO_OUTER_CORNER stage timed out; stopped")
+            if self.box_exit_gate.observe(pattern):
+                self.box_exit_seen = True
+                self.corner_samples = 0
+                self.output("Start box edge crossed: now looking for the corner")
+            return self._follow(pattern, now)
         if (self.stage not in ("TO_CROSS_CORNER", "TO_REENTRY_CORNER") or self.action is not None
                 or self.terminal is not None or len(pattern) != 4
                 or any(type(v) is not int or v not in (0, 1) for v in pattern)):
@@ -668,7 +801,7 @@ def polarity_route(base):
             base.__init__(self, drive, clock, gripper, output,
                           test_pickup_bay=None, detector=self._detect)
             if self.upper:
-                if not 0 < POLARITY_RAMP_DUTY <= 1 - core.ONE_SIDE_STEER:
+                if not 0 < POLARITY_RAMP_DUTY <= (1 if MAX_SPEED_MODE else 1 - core.ONE_SIDE_STEER):
                     raise ValueError("Ramp duty must leave room for steering corrections")
                 self.profile["ramp_duty"] = POLARITY_RAMP_DUTY
     return PolarityRoute
@@ -691,6 +824,8 @@ class PolarityMission(mission_module.CompetitionMission):
         self.leds = board_indicators() if leds is None else leds
         self.pending_round = None
         gripper.open_deg = POLARITY_GRIPPER_OPEN_DEG
+        gripper.closed_deg = POLARITY_GRIPPER_CLOSED_DEG
+        core.TILT_CARRY_DEG = POLARITY_TILT_CARRY_DEG
         core.TURN_180_TIMEOUT_MS = POLARITY_TURN_180_TIMEOUT_MS  # This mission's run only.
         self.free = {side: list(names) for side, names in SIDE_LOADINGS.items()}
         self.profile = {"name": "Polarity competition: 4 racks, N left / S right"}
@@ -812,6 +947,10 @@ def run_button_mission(factory, name):
     """Button start/stop: press and release GP22 to start; press again to stop."""
     from machine import Pin, PWM
     core.GRIPPER_OPEN_DEG = POLARITY_GRIPPER_OPEN_DEG
+    core.GRIPPER_CLOSED_DEG = POLARITY_GRIPPER_CLOSED_DEG
+    if MAX_SPEED_MODE:
+        apply_max_speed()
+    core.TILT_CARRY_DEG = POLARITY_TILT_CARRY_DEG
     button = Pin(BUTTON_GPIO, Pin.IN, Pin.PULL_UP)
 
     class ButtonStop(Exception):
@@ -852,6 +991,8 @@ def run_button_mission(factory, name):
     left_dir, left_pwm, unused = core.DRIVE_MOTORS[0]
     drive = core.build_drive(Pin, PWM, motor_config=(
         (left_dir, left_pwm, core.POWERED_LEFT_FORWARD_SIGN), core.DRIVE_MOTORS[1]))
+    if MAX_SPEED_MODE:
+        drive = _BiasDrive(drive, 0)  # Caps steering on top of full power at 1.0.
     try:
         gripper = core.ServoGripper(Pin, PWM, core.GRIPPER_OPEN_DEG, core.GRIPPER_CLOSED_DEG,
                                    tilt_gpio=core.TILT_GPIO)

@@ -68,12 +68,23 @@ class RouteRig(Rig):
         self.until(lambda: self.controller.stage == target and self.controller.action is None,
                    "1100", limit=80)
 
+    def box_edge_stage(self):
+        """First descent stage: the polarity route turns at the first crossing."""
+        c = self.controller
+        if hasattr(c, "hall_threshold"):
+            from Competition import polarity_competition as pc
+            if pc.DESCENT_TURN_AT_FIRST_CROSSING:
+                return "TO_RAMP_BASE"
+        return "TO_BOX_EDGE"
+
     def upper_a_exit(self, marker="1110"):
         c = self.controller
         self.until(lambda: "AU REVERSE" in c.action.label)
         self.feed(marker, core.MARKER_CONFIRMATIONS)
+        if c.action is not None and "AU REVERSE" in c.action.label:
+            self.feed("1111", core.MARKER_CONFIRMATIONS)  # Squared up on the centre line.
         self.until(lambda: "PIVOT LEFT" in c.action.label or "PIVOT RIGHT" in c.action.label)
-        self.exit_pivot_to("TO_BOX_EDGE" if c.bay == 1 else "COUNT_DOWN_ROWS")
+        self.exit_pivot_to(self.box_edge_stage() if c.bay == 1 else "COUNT_DOWN_ROWS")
 
     def visit(self, bay, take=False):
         c = self.controller
@@ -96,22 +107,31 @@ class RouteRig(Rig):
         if c.pickup_commanded:
             self.feed("1100")
         self.feed("1111")
-        expected = (("COUNT_DOWN_ROWS" if bay > 1 else "TO_BOX_EDGE") if c.upper else "COUNT_LOADING")
+        expected = (("COUNT_DOWN_ROWS" if bay > 1 else self.box_edge_stage()) if c.upper else "COUNT_LOADING")
         self.pivot_to(expected)
 
     def descend(self):
         c = self.controller
         for unused in range(c.bay - 1):
             self.row(route_common.opposite(c.spur_side))
-        if c.stage != "TO_BOX_EDGE":
+        first = self.box_edge_stage()
+        if c.stage != first:
             raise AssertionError("Did not clear the remaining upper rows")
-        self.feed("1100", 5)
-        self.feed("1111", 3)  # Upper edge of the box, keep driving south.
-        if c.stage != "BOX_RETURN_CLEAR" or c.action is not None:
-            raise AssertionError("Turned too early at the upper edge of the box")
+        if first == "TO_BOX_EDGE":
+            self.feed("1100", 5)
+            self.feed("1111", 3)  # Upper edge of the box, keep driving south.
+            if c.stage != "BOX_RETURN_CLEAR" or c.action is not None:
+                raise AssertionError("Turned too early at the upper edge of the box")
         self.feed("1100", 5)
         self.feed("1111", 3)  # Start baseline, turn to the outer aisle here.
         self.pivot_to("TO_OUTER_CORNER")
+        if not getattr(c, "box_exit_seen", True):
+            # Polarity route: cross the start box's side edge before the corner counts.
+            self.feed("1100", core.SIDE_CONFIRMATIONS)
+            self.feed("1111", 3)
+            self.feed("1100", core.SIDE_CONFIRMATIONS)
+            if not c.box_exit_seen:
+                raise AssertionError("Start box edge not seen after the home pivot")
         self.feed("0001" if c.rack == "A" else "0010", core.SIDE_CONFIRMATIONS)
         self.pivot_to("COUNT_OUTER_LOADING")
 
