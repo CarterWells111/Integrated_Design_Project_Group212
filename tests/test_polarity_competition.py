@@ -83,6 +83,7 @@ def loading_and_home(rig):
     rig.until(lambda: "REVERSE" in c.action.label)
     rig.feed("0011", core.MARKER_CONFIRMATIONS)
     rig.pivot_to("TO_HOME_CORNER")
+    rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
     rig.feed("0010" if c.rack == "A" else "0001", core.SIDE_CONFIRMATIONS)
     rig.pivot_to("TO_FINISH")
     rig.feed("1100", core.MARKER_CONFIRMATIONS)
@@ -93,6 +94,9 @@ def loading_and_home(rig):
 def finish_from_outer_corner(rig):
     """Other-aisle loading, release and home, as the upper routes do it."""
     c = rig.controller
+    if not c.upper:
+        # Lower cross-over: the side sensors are ignored for the first 2 s on the bottom line.
+        rig.feed("1100", max(0, pc.OUTER_CORNER_IGNORE_MS - rig.diff_ms(rig.now, c.stage_started)) // core.POLL_MS + 2)
     rig.feed("0001" if c.rack == "A" else "0010", core.SIDE_CONFIRMATIONS)
     rig.pivot_to("COUNT_OUTER_LOADING")
     return loading_and_home(rig)
@@ -515,6 +519,347 @@ class ExitBoxBeforeCornerTests(unittest.TestCase):
         self.assertIsNotNone(c.action)
 
 
+class OuterCornerIgnoreTests(unittest.TestCase):
+    def test_lower_cross_over_ignores_a_line_met_in_the_first_two_seconds(self):
+        """30 Nov: a line 1.7 s after the pivot was taken for the corner (wrong bay)."""
+        rig = polarity_rig(0, 1, "S")
+        c = rig.controller
+        c._stage("TO_OUTER_CORNER", rig.now)
+        c.upper = False
+        started = rig.now
+        rig.feed("0001" if c.rack == "A" else "0010", 1700 // core.POLL_MS)  # Line at 1.7 s: not the corner.
+        self.assertIsNone(c.action)
+        self.assertEqual(c.stage, "TO_OUTER_CORNER")
+        rig.feed("1100", max(pc.CORNER_SIDE_QUIET_MS, pc.OUTER_CORNER_IGNORE_MS
+                              - rig.diff_ms(rig.now, started)) // core.POLL_MS + 2)
+        rig.feed("0001" if c.rack == "A" else "0010", core.SIDE_CONFIRMATIONS)  # Now the corner counts.
+        self.assertIsNotNone(c.action)
+
+
+class TraceKeepTests(unittest.TestCase):
+    def test_long_previous_trace_is_kept_and_short_one_is_not(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            old = os.getcwd()
+            os.chdir(folder)
+            try:
+                pc._save_route_trace(["x" * 100] * 80)  # Long run.
+                pc._keep_previous_trace()
+                pc._save_route_trace(["short"])         # Short second press.
+                self.assertTrue(os.path.exists(pc.ROUTE_TRACE_PREVIOUS))
+                self.assertGreater(os.path.getsize(pc.ROUTE_TRACE_PREVIOUS), pc.ROUTE_TRACE_KEEP_MIN_BYTES)
+                pc._keep_previous_trace()
+                pc._save_route_trace(["short again"])   # Does not replace prev with a short log.
+                self.assertGreater(os.path.getsize(pc.ROUTE_TRACE_PREVIOUS), pc.ROUTE_TRACE_KEEP_MIN_BYTES)
+                for number in range(5):  # Only the newest three long runs are kept.
+                    pc._keep_previous_trace()
+                    pc._save_route_trace(["run %d " % number + "x" * 100] * 80)
+                pc._keep_previous_trace()
+                pc._save_route_trace(["last"])
+                for name in pc.ROUTE_TRACE_HISTORY:
+                    self.assertTrue(os.path.exists(name), name)
+                self.assertIn("run 4", open(pc.ROUTE_TRACE_PREVIOUS).read())
+                self.assertIn("run 3", open("prev2_route.log").read())
+                self.assertIn("run 2", open("prev3_route.log").read())
+            finally:
+                os.chdir(old)
+
+
+class HomeResetTimingTests(unittest.TestCase):
+    def test_a_slow_trace_save_does_not_use_up_the_home_pivot_axle_drive(self):
+        """30 Nov: the end-of-round save took 0.7 s before the reset timers started."""
+        rig = PolarityMissionRig("NSNS")
+        rig.begin_current()
+        rig.visit_first_pickup("COUNT_LOADING")
+        saved = pc.TRACE_FLUSH
+        try:
+            def slow_save():
+                rig.now += 700  # The save blocks the loop for 0.7 s.
+
+            pc.TRACE_FLUSH = slow_save
+            self.assertIsNone(loading_and_home(rig))
+        finally:
+            pc.TRACE_FLUSH = saved
+        self.assertEqual(rig.mission.state, "RESET_HOME")
+        rig.feed("1101", 5)
+        self.assertGreater(min(rig.command), 0)  # Still driving forward on the axle drive.
+
+
+class HomeResetCentringTests(unittest.TestCase):
+    def test_home_pivot_keeps_turning_after_the_line_and_next_round_starts_from_a_side_pose(self):
+        reset = pc._HomeResetOneSide("RIGHT", 0, reverse_to_start=True)
+        self.assertEqual(reset.pivot.side, "RIGHT")
+        self.assertEqual(reset.pivot.extra_ms, pc.HOME_RESET_EXTRA_TURN_MS)
+
+    def test_axle_drive_before_the_home_pivot_is_extended(self):
+        for reverse in (True, False):
+            reset = pc._HomeResetOneSide("LEFT", 0, reverse_to_start=reverse)
+            self.assertEqual(reset.pivot.pivot.axle_ms,
+                             core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS)
+
+    def test_pose_with_one_side_sensor_is_accepted_and_starts_the_next_round(self):
+        rig = PolarityMissionRig("NSNS")
+        rig.begin_current()
+        rig.visit_first_pickup("COUNT_LOADING")
+        self.assertIsNone(loading_and_home(rig))
+        rig.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
+        rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
+        rig.until(lambda: rig.mission.reset.started is not None)
+        rig.feed("1010", core.HOME_RESET_CONFIRMATIONS + 1)  # One side sensor, not 1111.
+        self.assertEqual(rig.mission.state, "RESET_HOME")  # Now driving forward to the line.
+        rig.feed("1100", pc.HOME_RESET_FRONT_SAMPLES + 1)  # Fronts on the line: square.
+        self.assertEqual(rig.mission.state, "PREPARE_NEXT")
+        rig.feed("1010", core.GRIPPER_WAIT_MS // core.POLL_MS + 5)  # Pose stays a side pose.
+        self.assertIsNone(rig.mission.terminal)
+        self.assertEqual(rig.mission.round_index, 1)
+
+
+class HomeResetOneSideTests(unittest.TestCase):
+    class Clock:
+        def __init__(self):
+            self.t = 0
+
+        def diff_ms(self, a, b):
+            return a - b
+
+    def run_reverse(self, patterns):
+        """Pivot straight to DONE, then reverse over the patterns; returns (result, commands)."""
+        commands = []
+
+        class Drive:
+            def write(self, left, right):
+                commands.append((left, right))
+
+            def stop(self):
+                commands.append((0, 0))
+
+        reset = pc._HomeResetOneSide("LEFT", 0, reverse_to_start=True)
+        reset.pivot.step = lambda *args: "DONE"
+        reset.step(Drive(), self.Clock(), 0, (0, 0, 0, 0), print)  # Pivot done, reverse starts.
+        result = None
+        for number, pattern in enumerate(patterns, 1):
+            result = reset.step(Drive(), self.Clock(), number * 10, pattern, print)
+            if result is not None:
+                break
+        return result, commands
+
+    def test_one_side_sensor_confirmed_three_times_stops_the_reverse_then_drives_forward(self):
+        result, commands = self.run_reverse([(0, 0, 0, 0), (0, 0, 1, 0), (0, 0, 1, 0), (0, 0, 0, 1)])
+        self.assertIsNone(result)  # Reverse done; now forward to the line.
+        self.assertEqual(commands[-1], (0, 0))  # Reverse stopped.
+
+    def test_forward_phase_stops_when_both_fronts_are_on_the_line(self):
+        sides = [(0, 0, 1, 0)] * 3
+        result, commands = self.run_reverse(sides + [(0, 0, 0, 0), (0, 0, 0, 0), (1, 1, 0, 0), (1, 1, 0, 0)])
+        self.assertEqual(result, "DONE")
+        forward = [c for c in commands if c[0] > 0]
+        self.assertTrue(forward and all(c[0] == c[1] for c in forward))
+        self.assertEqual(commands[-1], (0, 0))
+
+    def test_forward_phase_gives_up_after_its_time_limit(self):
+        sides = [(0, 0, 1, 0)] * 3
+        result, commands = self.run_reverse(sides + [(0, 0, 0, 0)] * (pc.HOME_RESET_FORWARD_MAX_MS // 10 + 3))
+        self.assertEqual(result, "DONE")  # Never saw the front pair: stops anyway.
+        self.assertEqual(commands[-1], (0, 0))
+
+    def test_one_front_sensor_is_enough_to_stop_the_forward_phase(self):
+        sides = [(0, 0, 1, 0)] * 3
+        result, commands = self.run_reverse(sides + [(0, 0, 0, 0), (1, 0, 0, 0), (1, 0, 0, 0)])
+        self.assertEqual(result, "DONE")
+
+    def test_a_single_front_sample_is_not_enough(self):
+        sides = [(0, 0, 1, 0)] * 3
+        result, commands = self.run_reverse(sides + [(1, 1, 0, 0), (0, 0, 0, 0), (1, 1, 0, 0)])
+        self.assertIsNone(result)
+
+    def test_a_single_flicker_does_not_stop_the_reverse(self):
+        result, commands = self.run_reverse([(0, 0, 1, 0), (0, 0, 0, 0), (0, 0, 1, 0), (0, 0, 0, 0)])
+        self.assertIsNone(result)
+        self.assertLess(commands[-1][0], 0)
+
+    def test_front_sensors_alone_do_not_stop_the_reverse(self):
+        result, commands = self.run_reverse([(1, 1, 0, 0)] * 6)
+        self.assertIsNone(result)
+
+
+class RingBufferTests(unittest.TestCase):
+    def test_ring_keeps_the_newest_entries_in_order_and_never_grows(self):
+        ring = pc._Ring(4)
+        buffer_id = id(ring.buf)
+        for number in range(10):
+            ring.append(number)
+        self.assertEqual(len(ring), 4)
+        self.assertEqual([ring[i] for i in range(4)], [6, 7, 8, 9])
+        self.assertEqual(ring[-1], 9)
+        self.assertEqual(id(ring.buf), buffer_id)
+        self.assertEqual(len(ring.buf), 4)
+        with self.assertRaises(IndexError):
+            ring[4]
+        ring.clear()
+        self.assertEqual(len(ring), 0)
+        ring.append("a")
+        self.assertEqual(ring[0], "a")
+
+    def test_merge_accepts_rings(self):
+        events, samples = pc._Ring(3), pc._Ring(3)
+        for item in ((5, "a"), (9, "c")):
+            events.append(item)
+        for item in ((4, "4 ms | s"), (9, "9 ms | t"), (12, "12 ms | u"), (15, "15 ms | v")):
+            samples.append(item)  # The oldest (4) is overwritten.
+        self.assertEqual(pc._merge_trace(events, samples),
+                         ["5 ms | # a", "9 ms | # c", "9 ms | t", "12 ms | u", "15 ms | v"])
+
+
+class TraceSaveSafetyTests(unittest.TestCase):
+    def test_a_failing_trace_generator_does_not_raise_and_notes_the_failure(self):
+        import os
+        import tempfile
+
+        def broken():
+            yield "first line"
+            raise MemoryError("no heap")
+
+        with tempfile.TemporaryDirectory() as folder:
+            old = os.getcwd()
+            os.chdir(folder)
+            try:
+                pc._save_route_trace(broken())  # Must not raise.
+                text = open(pc.ROUTE_TRACE_FILE).read()
+                self.assertIn("first line", text)
+                self.assertIn("Route trace incomplete", text)
+            finally:
+                os.chdir(old)
+
+    def test_merge_generator_matches_the_list_form(self):
+        events = [(5, "a"), (9, "c")]
+        samples = [(4, "4 ms | s"), (9, "9 ms | t"), (12, "12 ms | u")]
+        self.assertEqual(list(pc._merge_trace_lines(events, samples)), pc._merge_trace(events, samples))
+        self.assertEqual(pc._merge_trace(events, samples),
+                         ["4 ms | s", "5 ms | # a", "9 ms | # c", "9 ms | t", "12 ms | u"])
+
+
+class TraceFlushTests(unittest.TestCase):
+    def test_flush_calls_the_saver_and_never_raises(self):
+        calls = []
+        saved = pc.TRACE_FLUSH
+        try:
+            pc.TRACE_FLUSH = lambda: calls.append(1)
+            pc.flush_trace()
+            self.assertEqual(calls, [1])
+
+            def broken():
+                raise OSError("flash full")
+
+            pc.TRACE_FLUSH = broken
+            pc.flush_trace()  # Must not stop the run.
+            pc.TRACE_FLUSH = None
+            pc.flush_trace()
+        finally:
+            pc.TRACE_FLUSH = saved
+
+
+class HomeLegRecoveryTests(unittest.TestCase):
+    def test_line_lost_just_after_the_dropoff_exit_is_recovered(self):
+        rig = polarity_rig(0, 1, "S")
+        c = rig.controller
+        c._stage("TO_HOME_CORNER", rig.now)
+        rig.feed("1000", 5)  # Line to the left, only FL on it.
+        rig.feed("0000", 5)
+        self.assertEqual(rig.command, (-core.PIVOT_DUTY, core.PIVOT_DUTY))  # Pivot back towards the left.
+        rig.feed("0000", pc.HOME_LEG_RECOVERY_MS // core.POLL_MS)
+        self.assertGreater(min(rig.command), 0)  # Later: the corner approach, drive on.
+
+    def test_lost_line_late_in_the_leg_still_drives_straight(self):
+        rig = polarity_rig(0, 1, "S")
+        c = rig.controller
+        c._stage("TO_HOME_CORNER", rig.now)
+        rig.feed("1000", 5)
+        rig.feed("1100", pc.HOME_LEG_RECOVERY_MS // core.POLL_MS)
+        rig.feed("0000", 5)  # The corner: fronts dark.
+        self.assertGreater(min(rig.command), 0)
+
+
+class CornerSideQuietTests(unittest.TestCase):
+    def cross_corner_rig(self):
+        rig = polarity_rig(0, 1, "S")
+        c = rig.controller
+        c.cross = True
+        c.delivery_side = "B"
+        c.destination = "Loading 3"
+        c._stage("TO_CROSS_CORNER", rig.now)
+        return rig, c
+
+    def test_corner_ignored_when_a_side_line_was_seen_less_than_1_5_s_before(self):
+        """30 Nov: SL seen again 0.8 s after the last branch was taken for the bottom corner."""
+        rig, c = self.cross_corner_rig()
+        left = "0010" if c.home_corner == "LEFT" else "0001"
+        rig.feed("1100", 30)
+        rig.feed("1110" if c.home_corner == "LEFT" else "1101", 5)  # A branch.
+        rig.feed("1100", 4)
+        rig.feed("0000", 3)  # Drifted off: fronts dark.
+        rig.feed(left, core.SIDE_CONFIRMATIONS + 10)  # Side line again 0.1-0.2 s later.
+        self.assertIsNone(c.action)
+        self.assertEqual(c.stage, "TO_CROSS_CORNER")
+
+    def test_corner_accepted_after_a_quiet_stretch(self):
+        rig, c = self.cross_corner_rig()
+        left = "0010" if c.home_corner == "LEFT" else "0001"
+        rig.feed("1110" if c.home_corner == "LEFT" else "1101", 5)
+        rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)
+        rig.feed("0000", 3)
+        rig.feed(left, core.SIDE_CONFIRMATIONS)
+        self.assertIsNotNone(c.action)
+
+
+class RampClimbSteeringTests(unittest.TestCase):
+    def test_ramp_climb_keeps_the_steering_difference_at_full_power(self):
+        """30 Nov: at 1.0 the clipped outer wheel halved the correction and the robot veered."""
+        rig = polarity_rig(1, 1, "S")
+        c = rig.controller
+        c._stage("AU1_LOCK", rig.now)
+        rig.feed("1000", 8)  # Only FL on the line: steer left, fully ramped.
+        left, right = rig.command
+        self.assertAlmostEqual(right, 1.0, places=3)
+        self.assertAlmostEqual(right - left, 2 * core.ONE_SIDE_STEER, places=3)
+
+
+class MainLineSteeringTests(unittest.TestCase):
+    def test_keep_difference_drive_slows_the_inner_wheel(self):
+        written = []
+
+        class Raw:
+            def write(self, left, right):
+                written.append((round(left, 3), round(right, 3)))
+
+            def stop(self):
+                pass
+
+        drive = pc._KeepDifferenceDrive(Raw())
+        drive.write(1.12, 0.88)
+        drive.write(0.9, 0.9)
+        drive.write(0.88, 1.12)
+        self.assertEqual(written, [(1.0, 0.76), (0.9, 0.9), (0.76, 1.0)])
+
+
+class LowerPickupTurnContactTests(unittest.TestCase):
+    def test_a_lower_loaded_turn_contacts_per_bay(self):
+        """30 Nov: A6L stopped on the 4th contact, the bay line facing back in (360 turn)."""
+        rig = polarity_rig(0, 1, "S")
+        controller = rig.controller
+        self.assertEqual(controller.slots[5], "A6L")
+        expected = {1: 1, 2: 4, 3: 4, 4: 4, 5: 4, 6: pc.A6L_PICKUP_TURN_CONTACTS}
+        self.assertEqual(pc.A6L_PICKUP_TURN_CONTACTS, 3)
+        for bay, contacts in expected.items():
+            controller.bay = bay
+            self.assertEqual(controller._loaded_turn_contacts(), contacts, "bay %d" % bay)
+
+    def test_b_lower_loaded_turn_contacts_unchanged(self):
+        rig = polarity_rig(2, 1, "S")
+        rig.controller.bay = 6
+        self.assertEqual(rig.controller._loaded_turn_contacts(), 3)
+
+
 class DescentCrossingTests(unittest.TestCase):
     def test_staggered_sides_count_as_a_crossing(self):
         gate = pc._PairCrossingGate()
@@ -748,6 +1093,7 @@ class PolarityRouteTests(unittest.TestCase):
         c = rig.controller
         rig.row("RIGHT")
         self.assertIsNone(c.action)
+        rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
         rig.feed("0001", core.SIDE_CONFIRMATIONS)
         self.assertEqual(c.action.side, "LEFT")
         rig.pivot_to("COUNT_OUTER_LOADING")
@@ -762,6 +1108,7 @@ class PolarityRouteTests(unittest.TestCase):
     def test_b1l_reentry_timeout_keeps_loading_4_free(self):
         rig = self.b1l_loading_4_return()
         c = rig.controller
+        rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
         rig.feed("0001", core.SIDE_CONFIRMATIONS)
         rig.feed("0000", (c.action.axle_ms + core.PIVOT_STOP_MS) // core.POLL_MS + 2)
         self.assertEqual(rig.command, (-core.PIVOT_DUTY, core.PIVOT_DUTY))
@@ -810,6 +1157,7 @@ class PolarityRouteTests(unittest.TestCase):
                 # Down the aisle: side branches are ignored, the corner pivots.
                 rig.feed("1101" if old_corner == "LEFT" else "1110", 10)
                 self.assertEqual(c.stage, "TO_CROSS_CORNER")
+                rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
                 rig.feed("0010" if old_corner == "LEFT" else "0001", core.SIDE_CONFIRMATIONS)
                 rig.pivot_to("TO_OUTER_CORNER")
                 self.assertEqual(c.rack, new_side)
@@ -1228,7 +1576,7 @@ class PolarityMissionRig(MissionRig):
         side = "LEFT" if self.controller.rack == "A" else "RIGHT"
         if self.mission.state != "RESET_HOME" or self.mission.reset.pivot.side != side:
             raise AssertionError("Home reset did not start on the delivery side")
-        self.feed("1100", (core.HOME_RESET_AXLE_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
+        self.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
         self.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
         if previous + 1 == pc.FROM_RAMP_ROUND:  # A upper starts from the home pivot.
             self.until(lambda: self.mission.round_index == previous + 1)
@@ -1267,12 +1615,15 @@ class PolarityMissionTests(unittest.TestCase):
         rig.visit_first_pickup("COUNT_LOADING")
         self.assertIsNone(loading_and_home(rig))
         self.assertEqual(rig.mission.state, "RESET_HOME")
-        rig.feed("1100", (core.HOME_RESET_AXLE_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
+        rig.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
         rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
 
         self.assertEqual(rig.mission.reverse_drive.last, (0.55, -0.55))  # B side: pivot RIGHT.
         servo_commands = list(rig.servo)
         rig.feed("1100", core.PIVOT_CONFIRMATIONS)
+        if pc.HOME_RESET_EXTRA_TURN_MS:
+            self.assertEqual(rig.mission.round_index, 1)  # Still turning past the line.
+            rig.feed("1100", pc.HOME_RESET_EXTRA_TURN_MS // core.POLL_MS + 2)
         self.assertEqual(rig.mission.round_index, pc.FROM_RAMP_ROUND)
         self.assertEqual(rig.controller.stage, "AU1_LOCK")
         self.assertEqual(rig.command, (pc.RAMP_CLIMB_DUTY,) * 2)  # Full power up the ramp.
@@ -1321,12 +1672,14 @@ class PolarityMissionTests(unittest.TestCase):
                 self.assertIn(destination, rig.mission.free[c.delivery_side])
 
             if stage == "TO_CROSS_CORNER":
+                rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
                 rig.feed("0010" if c.home_corner == "LEFT" else "0001", core.SIDE_CONFIRMATIONS)
                 rig.pivot_to("TO_OUTER_CORNER")
                 result = finish_from_outer_corner(rig)
             else:
                 if stage == "TO_REENTRY_CORNER":
                     rig.row("RIGHT")  # Pass Loading 3 on the way to the corner.
+                    rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
                     rig.feed("0001", core.SIDE_CONFIRMATIONS)
                     rig.pivot_to("COUNT_OUTER_LOADING")
                 result = loading_and_home(rig)

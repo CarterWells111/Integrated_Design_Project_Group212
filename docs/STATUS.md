@@ -16,6 +16,36 @@ The full delivery mission and the separate 16 November line-test program run in 
 | Indicators | Red for north and green for south, with mutually exclusive outputs and configurable amber behaviour. | Verify isolated outputs and confirm the amber policy for the start area. |
 | Optional traffic-light scoring | Pending. | Confirm the course IR receiver and signal before implementing or testing it. |
 
+## Polarity mission vehicle tuning, runs of 30 November 2026
+
+Changes from full-mission runs, each traced from the saved route logs:
+
+- **Logging:** the whole run is kept (events with times, changed samples), the last four long
+  runs are kept on the board (`last_route.log`, `prev_route.log`, `prev2_route.log`,
+  `prev3_route.log`), the log is also written when a round ends and when the robot starts waiting
+  for the green light, and an optional live USB print exists for bench runs. The trace buffers
+  are fixed-size rings: a growing list failed with "memory allocation failed, allocating 4096
+  bytes" at the 513th sample and killed the run. Recording and saving never raise.
+- **A6L pickup turn:** stops on the 3rd front contact (was 4, which went round to the bay line
+  facing back in, a 360).
+- **Lower cross-over:** side sensors ignored for 2.0 s after the pivot onto the bottom line, and a
+  corner only counts after 1.5 s with no side sensor on.
+- **Main-line and ramp-climb steering at full power:** the inner wheel is slowed so the steering
+  difference is kept (clipping the outer wheel at 1.0 halved the correction).
+- **Dropoff exit:** line recovery for the first 2.5 s of the leg home.
+- **Home reset:** the end-of-round log save took about 0.7 s before the reset timers started and
+  used up the 400 ms axle drive, so the home pivot began with no forward drive; the timers now
+  start after the save. The pivot stops on the first line contact (no extra turn), the reverse
+  stops on one confirmed side sensor, then it drives forward until a front sensor is on the line
+  (at most 300 ms). The pose check afterwards no longer needs 1111.
+- Gripper close 201 degrees; IR traffic-light wait on (green seen at 15 degrees tilt on the
+  bench; the mission waits at 5 degrees, not yet verified).
+
+Verification: `python -m unittest discover -s tests -v` passed 480 tests; `python -m tools.simulate`
+finished DONE with 2 deliveries; bundles match their sources. The ramp climb after the green
+light, the home reset and the lower-to-upper transition are not yet vehicle-verified: no saved
+log has yet reached the ramp.
+
 ## Polarity mission vehicle tuning (26 November 2026)
 
 Changes from A-upper vehicle runs, each traced from the saved route log:

@@ -2001,6 +2001,14 @@ BOX_EDGE_COUNTS_IN_PROGRESS = True
 
 EXIT_BOX_EDGE_BEFORE_CORNER = True
 
+OUTER_CORNER_IGNORE_MS = 2000
+
+CORNER_SIDE_QUIET_MS = 1500
+
+HOME_LEG_RECOVERY_MS = 2500
+
+MAIN_STEER_KEEPS_DIFFERENCE = True
+
 DESCENT_STAGES = ("TO_BOX_EDGE", "BOX_RETURN_CLEAR", "TO_RAMP_BASE")
 
 UPPER_DESCENT_STEER = 0.20
@@ -2240,6 +2248,22 @@ class _BiasDrive:
     def __getattr__(self, name):
         return getattr(self.drive, name)
 
+class _KeepDifferenceDrive:
+    """Clamp to 1.0 by lowering both wheels together, so left minus right is unchanged."""
+
+    def __init__(self, drive):
+        self.drive = drive
+
+    def write(self, left, right):
+        excess = max(left, right, 1.0) - 1.0
+        self.drive.write(max(-1, left - excess), max(-1, right - excess))
+
+    def stop(self):
+        self.drive.stop()
+
+    def __getattr__(self, name):
+        return getattr(self.drive, name)
+
 class _ExtraTurn:
     """Run an action ending in a pivot, then keep pivoting the same way for extra_ms."""
 
@@ -2424,6 +2448,9 @@ class PolarityMixin:
             self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
+        self.side_run_active = False
+        self.last_side_end = now  # Each stage starts quiet: nothing counts as a recent side line.
+        self.quiet_before_run = 0
         if stage == "TO_OUTER_CORNER":
             self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
             self.box_exit_gate = _PairCrossingGate()
@@ -2435,7 +2462,9 @@ class PolarityMixin:
         if (POLARITY_MAIN_DUTY and stage in MAIN_LINE_STAGES
                 and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",))):
             drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
-            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            # Caps each wheel at 1.0 (keeping the steering difference if asked).
+            self.drive = (_KeepDifferenceDrive(drive) if MAIN_STEER_KEEPS_DIFFERENCE
+                          else _BiasDrive(drive, 0))
             core.MAIN_FOLLOW_DUTY = POLARITY_MAIN_DUTY
             try:
                 return self._follow_inner(pattern, now)
@@ -2445,6 +2474,15 @@ class PolarityMixin:
 
     def _follow_inner(self, pattern, now):
         stage = self.stage
+        if (stage == "TO_HOME_CORNER" and HOME_LEG_RECOVERY_MS and not (pattern[0] or pattern[1])
+                and self.last_front_side
+                and self.clock.diff_ms(now, self.stage_started) < HOME_LEG_RECOVERY_MS):
+            if self.lost_since is None:
+                self.lost_since = now
+            self.output("Home leg: line lost, recovering towards the %s" % self.last_front_side.lower()) \
+                if self.lost_since == now else None
+            self._recover_line()
+            return None
         if self.upper and stage in DESCENT_STAGES and not (pattern[0] or pattern[1]):
             self.last_front_side = None  # No recovery pivot: drive on to the baseline.
         if self.upper and stage in UPPER_DESCENT_STEER_STAGES and UPPER_DESCENT_STEER:
@@ -2461,7 +2499,11 @@ class PolarityMixin:
         stage = self.stage
         if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
             drive, duty = self.drive, self.profile["ramp_duty"]
-            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            # At full power the outer wheel cannot go above 1.0, so clipping it halved the
+            # steering (30 Nov: veered off the line right after leaving home). Keep the
+            # left/right difference by slowing the inner wheel instead, as on the main line.
+            self.drive = (_KeepDifferenceDrive(drive) if MAIN_STEER_KEEPS_DIFFERENCE
+                          else _BiasDrive(drive, 0))
             self.profile["ramp_duty"] = RAMP_CLIMB_DUTY
             try:
                 return common.RouteController._follow(self, pattern, now)
@@ -2485,7 +2527,36 @@ class PolarityMixin:
         finally:
             self.stage = stage
 
+    side_run_active = False
+    last_side_end = 0
+    quiet_before_run = 0
+
+    def _track_side_quiet(self, pattern, now):
+        """Remember how long the side sensors were quiet before the current side run."""
+        if pattern[2] or pattern[3]:
+            if not self.side_run_active:
+                self.side_run_active = True
+                self.quiet_before_run = self.clock.diff_ms(now, self.last_side_end)
+        elif self.side_run_active:
+            self.side_run_active = False
+            self.last_side_end = now
+
+    def _corner_too_soon(self):
+        return self.side_run_active and self.quiet_before_run < CORNER_SIDE_QUIET_MS
+
     def _step(self, pattern):
+        if (self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            self._track_side_quiet(pattern, self.clock.now_ms())
+        if (self.stage == "TO_OUTER_CORNER" and not self.upper and self.action is None
+                and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)
+                and (self._corner_too_soon() or (OUTER_CORNER_IGNORE_MS and self.clock.diff_ms(
+                    self.clock.now_ms(), self.stage_started) < OUTER_CORNER_IGNORE_MS))):
+            now = self.clock.now_ms()
+            self.previous_now = now
+            self.corner_samples = 0  # Side sensors do not count towards the corner yet.
+            return self._follow(pattern, now)
         if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
                 and self.action is None and self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
@@ -2510,7 +2581,8 @@ class PolarityMixin:
         fl, fr, left, right = pattern
         side = self.home_corner
         seen = left and not right if side == "LEFT" else right and not left
-        self.corner_samples = self.corner_samples + 1 if not (fl or fr) and seen else 0
+        self.corner_samples = (self.corner_samples + 1
+                               if not (fl or fr) and seen and not self._corner_too_soon() else 0)
         if self.corner_samples >= core.SIDE_CONFIRMATIONS:
             if self.stage == "TO_REENTRY_CORNER":
                 # The target was passed during aisle re-entry. Turn away from

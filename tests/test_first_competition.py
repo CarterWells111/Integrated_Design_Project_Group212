@@ -386,8 +386,11 @@ print('Single shared core:', mode)
             drive.write(0.5, 0.5)
             output("Hall bay A1L | baseline 1.900 V | entered; awaiting line end")
             output("Hall bay A1L | baseline 1.900 V | read 2.100 V: N")
-            for index in range(polarity.ROUTE_TRACE_MAX_MESSAGES + 1):
-                output("Moving sample %d" % index)
+            for index in range(polarity.ROUTE_TRACE_MAX_EVENTS + 1):
+                output("Moving event %d" % index)
+            for index in range(3):  # Identical samples: only the first is kept.
+                output("%d ms | FL/FR/SL/SR=1100 | S | FOLLOW | Left=+0.600 Right=+0.600" % (1000 + index * 100))
+            output("1300 ms | FL/FR/SL/SR=0100 | S | FOLLOW | Left=+0.700 Right=+0.500")
             while True:
                 clock.sleep_ms(core.POLL_MS)
 
@@ -416,9 +419,18 @@ print('Single shared core:', mode)
         self.assertIn((3580, 0, 0), rig.commands)
         self.assertEqual(rig.command, (0, 0))
         self.assertEqual(len(traces), 1)
-        self.assertEqual(len(traces[0]), polarity.ROUTE_TRACE_MAX_MESSAGES + 1)
-        self.assertEqual(traces[0][0], "Hall bay A1L | baseline 1.900 V | read 2.100 V: N")
-        self.assertEqual(traces[0][-1], "Stopped by button")
+        trace = traces[0]
+        self.assertEqual(trace[0], "Hall bay A1L | baseline 1.900 V | read 2.100 V: N")
+        self.assertTrue(trace[-1].startswith("Trace: %d of " % polarity.ROUTE_TRACE_MAX_EVENTS))
+        self.assertIn("2 of 4 samples kept", trace[-1])  # Duplicate samples dropped.
+        self.assertTrue(trace[-2].endswith("# Stopped by button"))
+        # Events are bounded and stamped; the oldest one fell off the front.
+        events = [line for line in trace if " ms | # " in line]
+        self.assertEqual(len(events), polarity.ROUTE_TRACE_MAX_EVENTS)
+        self.assertNotIn("# Moving event 0", "\n".join(events))
+        self.assertEqual([line for line in trace if "FL/FR/SL/SR" in line],
+                         ["1000 ms | FL/FR/SL/SR=1100 | S | FOLLOW | Left=+0.600 Right=+0.600",
+                          "1300 ms | FL/FR/SL/SR=0100 | S | FOLLOW | Left=+0.700 Right=+0.500"])
 
     def test_motion_trace_samples_noise_but_records_phase_change_and_stop(self):
         rig = Rig()

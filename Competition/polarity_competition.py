@@ -22,7 +22,7 @@ except ImportError:
     import first_competition as mission_module
 
 core = common.core
-POLARITY_REVISION = "polarity-competition-v39"
+POLARITY_REVISION = "polarity-competition-v40"
 
 # DRV5055 Hall sensor on GP26 (ADC0, header pin 31). About 1.9 V with no magnet;
 # north raises the voltage, south lowers it.
@@ -57,6 +57,24 @@ BOX_EDGE_COUNTS_IN_PROGRESS = True
 # After the home pivot the robot is still inside the start box: cross the box's side
 # edge again before looking for the outer corner (26 Nov: it turned left too early).
 EXIT_BOX_EDGE_BEFORE_CORNER = True
+# Lower cross-over along the bottom line to the other aisle: ignore the side sensors this
+# long after the pivot onto it. The real corner is much further on (30 Nov: a line met
+# 1.7 s after the pivot was taken for the corner and the robot turned into the wrong bay).
+OUTER_CORNER_IGNORE_MS = 2000
+# A corner (side sensor on, both fronts dark) only counts if no side sensor was on for this
+# long before it: loading and rack branches are close together, the corner is not
+# (30 Nov: after leaving A4L the robot drifted off the aisle, a side sensor re-found the
+# same line 0.8 s after the last branch, and that was taken for the bottom corner).
+CORNER_SIDE_QUIET_MS = 1500
+# After the dropoff exit the robot can be off the line (30 Nov: it veered away at 0.6 power
+# with no correction). TO_HOME_CORNER has no line recovery because the fronts go dark at the
+# corner, but the corner is far away, so for this long after the leg starts a lost line is
+# recovered by pivoting back towards the side it was last seen on. Not yet verified.
+HOME_LEG_RECOVERY_MS = 2500
+# Main-line following at full power: keep the full left/right difference the steering asks
+# for by slowing the inner wheel instead of clipping the outer one at 1.0. With the clip a
+# correction of 0.12 became only 0.11 and the robot left the line (30 Nov).
+MAIN_STEER_KEEPS_DIFFERENCE = True
 # On the way down the ramp line ends at the home baseline before the side sensors reach
 # it. Drive straight when the fronts go dark there instead of pivoting to recover the
 # line (26 Nov: it spun back and forth and never turned).
@@ -173,9 +191,41 @@ BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": -A_LOWER_BAY_RIG
 # Lower racks (A and B): drive this much longer across to the next bay after the
 # bay-link pivot has found the line (26 Nov).
 A_LOWER_BAY_LINK_EXTRA_MS = 100
+# A6L is the last bay of the rack, so the loaded 180 sweeps fewer neighbouring lines than
+# bays 2-5 (which need 4 front contacts) and A1L (1). On 30 Nov the 4th contact was the
+# bay line facing back in: the robot spun about 360 and drove into the bay. Contact timing
+# in that log (start, then own line at half the time to the 4th) puts the own line at the
+# 3rd contact, as B6L (3) already does. Not yet confirmed on the vehicle.
+A6L_PICKUP_TURN_CONTACTS = 3
+# Whole-run trace (30 Nov: the last 96 lines lost the start of the turn that went wrong).
+# Every event is kept with its time; sample lines (100 ms) are kept when something changed
+# or every ROUTE_TRACE_KEEPALIVE_MS, newest ROUTE_TRACE_MAX_SAMPLES.
 ROUTE_TRACE_INTERVAL_MS = 100
-ROUTE_TRACE_MAX_MESSAGES = 96
+ROUTE_TRACE_MAX_SAMPLES = 600
+ROUTE_TRACE_MAX_EVENTS = 400
+ROUTE_TRACE_KEEPALIVE_MS = 500
 ROUTE_TRACE_FILE = "last_route.log"
+# The last few long runs are kept (newest first: last_route.log, prev_route.log,
+# prev2_route.log, prev3_route.log) so a short second press does not overwrite the run being
+# investigated (30 Nov). A trace under ROUTE_TRACE_KEEP_MIN_BYTES is not worth keeping.
+ROUTE_TRACE_PREVIOUS = "prev_route.log"
+ROUTE_TRACE_HISTORY = ("prev_route.log", "prev2_route.log", "prev3_route.log")
+ROUTE_TRACE_KEEP_MIN_BYTES = 6000
+# Set by run_button_mission: saves the trace so far. Called while the robot is stationary (a
+# round has ended, or it waits for the green light) so a power reset later in the run still
+# leaves the log up to that point (30 Nov: a reset lost the whole run).
+TRACE_FLUSH = None
+# Set True only for a bench run with the USB cable read by a host (mpremote): every kept
+# event and sample is also printed live. Off in the competition: a print can stall the loop.
+LIVE_TRACE_PRINT = False
+
+
+def flush_trace():
+    if TRACE_FLUSH is not None:
+        try:
+            TRACE_FLUSH()
+        except Exception:
+            pass
 SIDE_LOADINGS = {"A": ("Loading 1", "Loading 2"), "B": ("Loading 3", "Loading 4")}
 
 
@@ -371,6 +421,23 @@ class _BiasDrive:
         return getattr(self.drive, name)
 
 
+class _KeepDifferenceDrive:
+    """Clamp to 1.0 by lowering both wheels together, so left minus right is unchanged."""
+
+    def __init__(self, drive):
+        self.drive = drive
+
+    def write(self, left, right):
+        excess = max(left, right, 1.0) - 1.0
+        self.drive.write(max(-1, left - excess), max(-1, right - excess))
+
+    def stop(self):
+        self.drive.stop()
+
+    def __getattr__(self, name):
+        return getattr(self.drive, name)
+
+
 class _ExtraTurn:
     """Run an action ending in a pivot, then keep pivoting the same way for extra_ms."""
 
@@ -557,6 +624,9 @@ class PolarityMixin:
             self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
         common.RouteController._stage(self, stage, now)
+        self.side_run_active = False
+        self.last_side_end = now  # Each stage starts quiet: nothing counts as a recent side line.
+        self.quiet_before_run = 0
         if stage == "TO_OUTER_CORNER":
             self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
             self.box_exit_gate = _PairCrossingGate()
@@ -568,7 +638,9 @@ class PolarityMixin:
         if (POLARITY_MAIN_DUTY and stage in MAIN_LINE_STAGES
                 and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",))):
             drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
-            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            # Caps each wheel at 1.0 (keeping the steering difference if asked).
+            self.drive = (_KeepDifferenceDrive(drive) if MAIN_STEER_KEEPS_DIFFERENCE
+                          else _BiasDrive(drive, 0))
             core.MAIN_FOLLOW_DUTY = POLARITY_MAIN_DUTY
             try:
                 return self._follow_inner(pattern, now)
@@ -578,6 +650,15 @@ class PolarityMixin:
 
     def _follow_inner(self, pattern, now):
         stage = self.stage
+        if (stage == "TO_HOME_CORNER" and HOME_LEG_RECOVERY_MS and not (pattern[0] or pattern[1])
+                and self.last_front_side
+                and self.clock.diff_ms(now, self.stage_started) < HOME_LEG_RECOVERY_MS):
+            if self.lost_since is None:
+                self.lost_since = now
+            self.output("Home leg: line lost, recovering towards the %s" % self.last_front_side.lower()) \
+                if self.lost_since == now else None
+            self._recover_line()
+            return None
         if self.upper and stage in DESCENT_STAGES and not (pattern[0] or pattern[1]):
             self.last_front_side = None  # No recovery pivot: drive on to the baseline.
         if self.upper and stage in UPPER_DESCENT_STEER_STAGES and UPPER_DESCENT_STEER:
@@ -594,7 +675,11 @@ class PolarityMixin:
         stage = self.stage
         if self.upper and stage in RAMP_CLIMB_STAGES and RAMP_CLIMB_DUTY:
             drive, duty = self.drive, self.profile["ramp_duty"]
-            self.drive = _BiasDrive(drive, 0)  # Caps each wheel at 1.0.
+            # At full power the outer wheel cannot go above 1.0, so clipping it halved the
+            # steering (30 Nov: veered off the line right after leaving home). Keep the
+            # left/right difference by slowing the inner wheel instead, as on the main line.
+            self.drive = (_KeepDifferenceDrive(drive) if MAIN_STEER_KEEPS_DIFFERENCE
+                          else _BiasDrive(drive, 0))
             self.profile["ramp_duty"] = RAMP_CLIMB_DUTY
             try:
                 return common.RouteController._follow(self, pattern, now)
@@ -618,7 +703,36 @@ class PolarityMixin:
         finally:
             self.stage = stage
 
+    side_run_active = False
+    last_side_end = 0
+    quiet_before_run = 0
+
+    def _track_side_quiet(self, pattern, now):
+        """Remember how long the side sensors were quiet before the current side run."""
+        if pattern[2] or pattern[3]:
+            if not self.side_run_active:
+                self.side_run_active = True
+                self.quiet_before_run = self.clock.diff_ms(now, self.last_side_end)
+        elif self.side_run_active:
+            self.side_run_active = False
+            self.last_side_end = now
+
+    def _corner_too_soon(self):
+        return self.side_run_active and self.quiet_before_run < CORNER_SIDE_QUIET_MS
+
     def _step(self, pattern):
+        if (self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            self._track_side_quiet(pattern, self.clock.now_ms())
+        if (self.stage == "TO_OUTER_CORNER" and not self.upper and self.action is None
+                and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)
+                and (self._corner_too_soon() or (OUTER_CORNER_IGNORE_MS and self.clock.diff_ms(
+                    self.clock.now_ms(), self.stage_started) < OUTER_CORNER_IGNORE_MS))):
+            now = self.clock.now_ms()
+            self.previous_now = now
+            self.corner_samples = 0  # Side sensors do not count towards the corner yet.
+            return self._follow(pattern, now)
         if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
                 and self.action is None and self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
@@ -643,7 +757,8 @@ class PolarityMixin:
         fl, fr, left, right = pattern
         side = self.home_corner
         seen = left and not right if side == "LEFT" else right and not left
-        self.corner_samples = self.corner_samples + 1 if not (fl or fr) and seen else 0
+        self.corner_samples = (self.corner_samples + 1
+                               if not (fl or fr) and seen and not self._corner_too_soon() else 0)
         if self.corner_samples >= core.SIDE_CONFIRMATIONS:
             if self.stage == "TO_REENTRY_CORNER":
                 # The target was passed during aisle re-entry. Turn away from
@@ -670,6 +785,11 @@ def _a_lower_class():
                        "leg_timeout_ms": a_lower_test.LEG_TIMEOUT_MS, "ramp_duty": 0.60}
             common.RouteController.__init__(self, profile, drive, clock, gripper, output,
                                             test_pickup_bay, detector)
+
+        def _loaded_turn_contacts(self):
+            if self.slots[self.bay - 1] == "A6L":
+                return A6L_PICKUP_TURN_CONTACTS
+            return common.RouteController._loaded_turn_contacts(self)
     return ALowerRoute
 
 
@@ -847,6 +967,7 @@ class PolarityMission(mission_module.CompetitionMission):
             self.output("ROUND %d/4: %s before the ramp" % (
                 self.round_index + 1, "waiting for the green light" if USE_IR_TRAFFIC_LIGHT
                 else "waiting %d ms" % RAMP_WAIT_MS))
+            flush_trace()  # Stationary: write the log so far.
             return None
         self.pending_round = None
         self.current = self.factories[self.round_index](
@@ -886,6 +1007,15 @@ class PolarityMission(mission_module.CompetitionMission):
             self.leds.off()
 
     def _step(self, pattern):
+        if (self.state == "PREPARE_NEXT" and self.terminal is None and HOME_RESET_ONE_SIDE_STOPS
+                and len(pattern) == 4):
+            # The home reset already confirmed the pose (a side sensor on the home line, not
+            # necessarily 1111): wait for the gripper, then start the round from 1111.
+            self.drive.stop()
+            if self.clock.diff_ms(self.clock.now_ms(), self.prepared_at) >= mission_module.GRIPPER_WAIT_MS:
+                self.round_index += 1
+                return self._begin_round((1, 1, 1, 1))
+            return None
         if self.state != "WAIT_GREEN" or self.terminal is not None:
             return mission_module.CompetitionMission._step(self, pattern)
         self.drive.stop()
@@ -911,10 +1041,15 @@ class PolarityMission(mission_module.CompetitionMission):
         return self.stop("All four loading areas received a completed dropoff sequence; stopped")
 
     def _make_home_reset(self, now):
+        flush_trace()  # The round has just ended and the robot is stopped.
+        # The save takes about 0.7 s. The reset's timed moves (axle drive, stop) start from
+        # `now`, so taking `now` before the save used them all up and the pivot began with no
+        # forward drive (30 Nov). Start the timers after the save.
+        now = self.clock.now_ms()
         side = "LEFT" if self.current.rack == "A" else "RIGHT"
         # Before A upper, stop facing the ramp; otherwise reverse into the box at 1111.
-        return mission_module._HomeReset(side, now,
-                                         reverse_to_start=self.round_index + 1 != FROM_RAMP_ROUND)
+        reset_class = _HomeResetOneSide if HOME_RESET_ONE_SIDE_STOPS else mission_module._HomeReset
+        return reset_class(side, now, reverse_to_start=self.round_index + 1 != FROM_RAMP_ROUND)
 
     def _after_home_reset(self, pattern, now):
         if self.round_index + 1 != FROM_RAMP_ROUND:
@@ -924,19 +1059,158 @@ class PolarityMission(mission_module.CompetitionMission):
         return self._begin_round(pattern, from_ramp=True)
 
 
+# Reversing onto the home position, one side sensor on the home line is enough to stop (30 Nov:
+# waiting for all four sensors (1111) let the robot back past the position when it came in
+# crooked). Three consecutive samples, as for 1111.
+HOME_RESET_ONE_SIDE_STOPS = True
+# The home pivot is treated like the other pivots: it keeps turning this long once the front
+# pair has found the line, so the robot is centred on it before it reverses straight onto the
+# home position (30 Nov: it stopped on the line's edge, crooked, and was not centred).
+HOME_RESET_EXTRA_TURN_MS = 0  # Was 150: with the axle drive working, it swung past the line (30 Nov).
+# Drive this much further forward than the standard axle drive (8 cm / 20 cm/s = 400 ms) after the
+# side sensor first finds the home line, before the pivot, so the axle (the pivot centre) is on
+# the centre line and the robot faces the ramp straight (30 Nov: it was not centred, then left
+# the home area crooked and turned too early).
+HOME_RESET_AXLE_EXTRA_MS = 0  # Was 150 (30 Nov); the drive was being skipped, not too short.
+# After a side sensor finds the home line while reversing, drive forward until a front
+# sensor is on it (this many samples in a row), at most this long, so the robot sits on the
+# line instead of just behind it (30 Nov: it stopped with only SL on the line and the fronts
+# about 330 ms of travel short of it). Both fronts never lit together, so one is enough.
+HOME_RESET_FORWARD_MAX_MS = 300  # Was 500: it ran on past the line to all four sensors dark.
+HOME_RESET_FRONT_SAMPLES = 2
+
+
+class _HomeResetOneSide(mission_module._HomeReset):
+    """Home reset: centred pivot, then a straight reverse that stops on one side sensor."""
+
+    def __init__(self, side, now, reverse_to_start=True):
+        mission_module._HomeReset.__init__(self, side, now, reverse_to_start)
+        self.pivot = core._PivotPlus(
+            core._Pivot(side, now, axle_ms=core.HOME_RESET_AXLE_MS + HOME_RESET_AXLE_EXTRA_MS),
+            HOME_RESET_EXTRA_TURN_MS)
+        self.pivot.side = side
+        self.forward_started = None
+        self.front_samples = 0
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.forward_started is not None:
+            # Forward until the fronts are on the line, so the robot ends square on it.
+            self.front_samples = self.front_samples + 1 if pattern[0] or pattern[1] else 0
+            if (self.front_samples >= HOME_RESET_FRONT_SAMPLES
+                    or clock.diff_ms(now, self.forward_started) >= HOME_RESET_FORWARD_MAX_MS):
+                drive.stop()
+                return "DONE"
+            drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
+            return None
+        if self.started is not None and (pattern[2] or pattern[3]):
+            pattern = (1, 1, 1, 1)  # Counts like the home line under all four.
+        result = mission_module._HomeReset.step(self, drive, clock, now, pattern, output)
+        if result == "DONE" and self.reverse_to_start and HOME_RESET_FORWARD_MAX_MS > 0:
+            self.forward_started = now
+            self.label = "HOME RESET FORWARD TO LINE"
+            output("Home line found: forward until a front sensor is on it")
+            return None
+        return result
+
+
 def board_main():
     """Console start (as the other Competition entries)."""
     common.board_main(PolarityMission, "Polarity competition: 4 racks, N left / S right")
 
 
+class _Ring:
+    """Fixed-size buffer, allocated once: the oldest entry is overwritten when it is full.
+    A growing list needs a new, larger, contiguous block each time it doubles, and on the
+    board that failed after a few minutes (30 Nov: "memory allocation failed, allocating 4096
+    bytes" at the 513th sample, which killed the run and lost the log)."""
+
+    def __init__(self, size):
+        self.buf = [None] * size
+        self.size = size
+        self.start = 0
+        self.count = 0
+
+    def append(self, item):
+        if self.count < self.size:
+            self.buf[(self.start + self.count) % self.size] = item
+            self.count += 1
+        else:
+            self.buf[self.start] = item
+            self.start = (self.start + 1) % self.size
+
+    def clear(self):
+        for index in range(self.size):
+            self.buf[index] = None
+        self.start = 0
+        self.count = 0
+
+    def __len__(self):
+        return self.count
+
+    def __getitem__(self, index):
+        if index < 0:
+            index += self.count
+        if not 0 <= index < self.count:
+            raise IndexError("ring index out of range")
+        return self.buf[(self.start + index) % self.size]
+
+
+def _merge_trace_lines(events, samples):
+    """Yield events [(ms, text)] and samples [(ms, text)] in time order, events first on ties.
+    A generator: the whole merged log is never held in memory at once."""
+    i = j = 0
+    while i < len(events) or j < len(samples):
+        if j >= len(samples) or (i < len(events) and events[i][0] <= samples[j][0]):
+            yield "%d ms | # %s" % events[i]
+            i += 1
+        else:
+            yield samples[j][1]
+            j += 1
+
+
+def _merge_trace(events, samples):
+    return list(_merge_trace_lines(events, samples))
+
+
+def _keep_previous_trace():
+    """Shift last -> prev -> prev2 -> prev3 (the oldest is dropped) if the last trace is long."""
+    try:
+        import os
+        if os.stat(ROUTE_TRACE_FILE)[6] < ROUTE_TRACE_KEEP_MIN_BYTES:
+            return
+        names = (ROUTE_TRACE_FILE,) + ROUTE_TRACE_HISTORY
+        for index in range(len(names) - 1, 0, -1):
+            try:
+                os.remove(names[index])
+            except OSError:
+                pass
+            try:
+                os.rename(names[index - 1], names[index])
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _save_route_trace(messages):
+    """Write the trace (a list or a generator). Never raises: a failed save must not stop a run."""
+    try:
+        import gc
+        gc.collect()  # Contiguous memory for the file buffer after minutes of running.
+    except ImportError:
+        pass
     try:
         with open(ROUTE_TRACE_FILE, "w") as stream:
             stream.write(POLARITY_REVISION + "\n")
             for message in messages:
                 stream.write(message + "\n")
-    except OSError as error:
-        print("Route trace unavailable: " + str(error))
+    except Exception as error:  # OSError, or MemoryError on the board.
+        print("Route trace unavailable: " + repr(error))
+        try:
+            with open(ROUTE_TRACE_FILE, "a") as stream:
+                stream.write("Route trace incomplete: " + repr(error) + "\n")
+        except Exception:
+            pass
 
 
 def button_main():
@@ -976,17 +1250,52 @@ def run_button_mission(factory, name):
                 held_since = None
             clock.sleep_ms(core.POLL_MS)
 
-    messages = []
+    events = _Ring(ROUTE_TRACE_MAX_EVENTS)
+    samples = _Ring(ROUTE_TRACE_MAX_SAMPLES)
     hall_by_bay = {}
+    counts = [0, 0]  # Events and samples seen (kept or not).
+    last_sample = [None, 0]  # Text after the timestamp, and when it was kept.
+    trace_clock = core.SystemClock()
 
     def record(message):
+        try:
+            record_message(message)
+        except Exception:
+            pass  # Logging must never stop a run (a MemoryError here killed one on 30 Nov).
+
+    def record_message(message):
         if message.startswith("Hall bay "):
             hall_by_bay[message.split(" | ", 1)[0]] = message
             return
-        if len(messages) == ROUTE_TRACE_MAX_MESSAGES:
-            messages.pop(0)
-        messages.append(message)
+        if " ms | FL/FR/SL/SR=" in message[:30]:
+            counts[1] += 1
+            stamp, rest = message.split(" ms | ", 1)
+            stamp = int(stamp)
+            if rest == last_sample[0] and stamp - last_sample[1] < ROUTE_TRACE_KEEPALIVE_MS:
+                return  # Nothing changed since the kept sample.
+            last_sample[0], last_sample[1] = rest, stamp
+            samples.append((stamp, message))
+            if LIVE_TRACE_PRINT:
+                print(message)
+            return
+        counts[0] += 1
+        events.append((trace_clock.now_ms(), message))
+        if LIVE_TRACE_PRINT:
+            print("%d ms | # %s" % events[-1])
 
+    def flush():
+        _save_route_trace(trace_lines())
+
+    def trace_lines():
+        for hall_line in list(hall_by_bay.values()):
+            yield hall_line
+        for line in _merge_trace_lines(events, samples):
+            yield line
+        yield "Trace: %d of %d events and %d of %d samples kept" % (
+            len(events), counts[0], len(samples), counts[1])
+
+    global TRACE_FLUSH
+    TRACE_FLUSH = flush
     pins = tuple(Pin(gpio, Pin.IN) for gpio in core.SENSOR_GPIOS)
     left_dir, left_pwm, unused = core.DRIVE_MOTORS[0]
     drive = core.build_drive(Pin, PWM, motor_config=(
@@ -1004,8 +1313,12 @@ def run_button_mission(factory, name):
             if tuple(pin.value() for pin in pins) != (1, 1, 1, 1):
                 print("Not started: face the ramp with all four sensors HIGH")
                 continue
-            messages.clear()
+            _keep_previous_trace()  # Once per run: shift the long previous logs along.
+            events.clear()
+            samples.clear()
             hall_by_bay.clear()
+            counts[0] = counts[1] = 0
+            last_sample[0], last_sample[1] = None, 0
             try:
                 clock = StopClock()
                 if not button.value():
@@ -1022,12 +1335,13 @@ def run_button_mission(factory, name):
                 raise
             finally:
                 drive.stop()
-                _save_route_trace(list(hall_by_bay.values()) + messages)
+                _save_route_trace(trace_lines())
             print(result)
     except KeyboardInterrupt:
         print("Stopped")
     finally:
         drive.stop()
+        TRACE_FLUSH = None  # This run's buffers are gone: a later flush must not write them.
 
 
 if __name__ == "__main__":
