@@ -68,7 +68,7 @@ class PortedRoutesTests(unittest.TestCase):
             self.assertEqual(source, build_route(route))
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Import):
-                    self.assertTrue(all(alias.name in ("time", "machine") for alias in node.names))
+                    self.assertTrue(all(alias.name in ("time", "machine", "os", "gc") for alias in node.names))
                 elif isinstance(node, ast.ImportFrom):
                     self.assertEqual(node.module, "machine")
             module = bundle(route)

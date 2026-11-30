@@ -153,6 +153,7 @@ class BLowerAreaTests(unittest.TestCase):
                     rig.pivot_to("TO_CROSS_CORNER")
                     rig.feed("1101", core.SIDE_CONFIRMATIONS + 2)
                     self.assertIsNone(c.action)
+                    rig.feed("1100", 160)  # A quiet stretch (1.5 s) before the corner counts.
                     rig.feed("0001", core.SIDE_CONFIRMATIONS - 1)
                     self.assertIsNone(c.action)
                     rig.feed("0001")
