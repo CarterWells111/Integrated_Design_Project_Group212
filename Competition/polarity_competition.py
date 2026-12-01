@@ -57,9 +57,11 @@ BOX_EDGE_COUNTS_IN_PROGRESS = True
 # After the home pivot the robot is still inside the start box: cross the box's side
 # edge again before looking for the outer corner (26 Nov: it turned left too early).
 EXIT_BOX_EDGE_BEFORE_CORNER = True
-# Lower cross-over along the bottom line to the other aisle: ignore the side sensors this
-# long after the pivot onto it. The real corner is much further on (30 Nov: a line met
-# 1.7 s after the pivot was taken for the corner and the robot turned into the wrong bay).
+# Along the bottom line to the other aisle (lower cross-over AND the way back from an upper rack):
+# ignore the side sensors this long after the pivot onto it. The real corner is much further on (30 Nov: a line met
+# 1.7 s after the pivot was taken for the corner and the robot turned into the wrong bay;
+# the same on the upper return, where a line met 1.75 s after the home base pivot, right after
+# the start box edge, was taken for the corner and the real corner was handled by line recovery).
 OUTER_CORNER_IGNORE_MS = 2000
 # A corner (side sensor on, both fronts dark) only counts if no side sensor was on for this
 # long before it: loading and rack branches are close together, the corner is not
@@ -71,6 +73,13 @@ CORNER_SIDE_QUIET_MS = 1500
 # corner, but the corner is far away, so for this long after the leg starts a lost line is
 # recovered by pivoting back towards the side it was last seen on. Not yet verified.
 HOME_LEG_RECOVERY_MS = 2500
+# Arriving home along the bottom line the robot can meet the single-side marker (1110 / 1101)
+# BEFORE the both-sides crossing. The route only accepted crossing-then-marker, so it drove
+# past home and took the far corner for home (30 Nov, 15.5 s leg instead of about 5 s). Home is
+# now accepted when the crossing follows a confirmed marker within this long; and the leg is
+# stopped, not left to cross the field, if neither is found within FINISH_LEG_MAX_MS.
+FINISH_MARKER_WINDOW_MS = 2000
+FINISH_LEG_MAX_MS = 10000
 # Main-line following at full power: keep the full left/right difference the steering asks
 # for by slowing the inner wheel instead of clipping the outer one at 1.0. With the clip a
 # correction of 0.12 became only 0.11 and the robot left the line (30 Nov).
@@ -166,7 +175,9 @@ IR_TILT_DEG = 5
 # A lower -> B lower -> A upper -> B upper. Values index ROUTE_BASES.
 ROUND_ROUTES = (0, 2, 1, 3)
 UPPER_ROUND_INDEXES = (2, 3)  # Rounds 3 and 4 (A upper, B upper) go up the ramp.
-FROM_RAMP_ROUND = 2  # A upper starts from the home pivot straight up the ramp.
+# Both upper rounds (A upper, then B upper mirrored) start from the home pivot straight up the
+# ramp: no reverse into the box, wait for the green light, 5 s lock that ignores side lines.
+FROM_RAMP_ROUNDS = (2, 3)
 # Upper rounds wait for the traffic light's green IR (receiver fixed, 26 Nov). Set False
 # to fall back to a fixed RAMP_WAIT_MS wait.
 USE_IR_TRAFFIC_LIGHT = True
@@ -186,7 +197,8 @@ A_LOWER_BAY_RIGHT_BIAS = 0.10
 # left, 26 Nov); B upper mirrors it (left wheel 0.15 faster).
 A_UPPER_BAY_LEFT_BIAS = 0.15
 # Left-minus-right wheel difference while driving into each bay (SPUR_IN), per rack.
-BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": -A_LOWER_BAY_RIGHT_BIAS,
+# B lower has no bias: it is back to the original (30 Nov, "B lower was working before the A mirror").
+BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": 0,
                   "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_UPPER_BAY_LEFT_BIAS}
 # Lower racks (A and B): drive this much longer across to the next bay after the
 # bay-link pivot has found the line (26 Nov).
@@ -197,6 +209,10 @@ A_LOWER_BAY_LINK_EXTRA_MS = 100
 # in that log (start, then own line at half the time to the 4th) puts the own line at the
 # 3rd contact, as B6L (3) already does. Not yet confirmed on the vehicle.
 A6L_PICKUP_TURN_CONTACTS = 3
+# Loaded 180 turn out of an A lower bay, by bay number: bay 1 stops on the first line, the end bay
+# on the 3rd, the others on the 4th contact. B lower keeps its own original count (3).
+LOWER_PICKUP_TURN_CONTACTS = {1: 1, 6: A6L_PICKUP_TURN_CONTACTS}
+LOWER_PICKUP_TURN_DEFAULT = 4
 # Whole-run trace (30 Nov: the last 96 lines lost the start of the turn that went wrong).
 # Every event is kept with its time; sample lines (100 ms) are kept when something changed
 # or every ROUTE_TRACE_KEEPALIVE_MS, newest ROUTE_TRACE_MAX_SAMPLES.
@@ -514,7 +530,7 @@ class PolarityMixin:
 
     def _bay_link(self, side, now):
         action = common.RouteController._bay_link(self, side, now)
-        if self.profile["name"] in ("A lower", "B lower") and A_LOWER_BAY_LINK_EXTRA_MS:
+        if self.profile["name"] == "A lower" and A_LOWER_BAY_LINK_EXTRA_MS:  # B lower: original link
             link = getattr(action, "link", action)  # Unwrap a trim wrapper if present.
             if not isinstance(link, core._BayLink):
                 link = action
@@ -544,13 +560,13 @@ class PolarityMixin:
 
     def _observe_spur_end(self, pattern, now):
         if self.upper and UPPER_RIGHT_ONLY_END_MS:
-            if tuple(pattern[:2]) == (0, 1):
+            if tuple(pattern[:2]) == ((0, 1) if self.profile["rack"] == "A" else (1, 0)):
                 if getattr(self, "right_only_since", None) is None:
                     self.right_only_since = now
                 elif self.clock.diff_ms(now, self.right_only_since) >= UPPER_RIGHT_ONLY_END_MS:
                     self.right_only_since = None
-                    self.output("Upper bay: front-right only for %d ms; treating as the bay end" %
-                                UPPER_RIGHT_ONLY_END_MS)
+                    self.output("Upper bay: front-%s only for %d ms; treating as the bay end" % (
+                        "right" if self.profile["rack"] == "A" else "left", UPPER_RIGHT_ONLY_END_MS))
                     self.drive.stop()
                     return True
             else:
@@ -630,6 +646,9 @@ class PolarityMixin:
         if stage == "TO_OUTER_CORNER":
             self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
             self.box_exit_gate = _PairCrossingGate()
+        if stage == "TO_FINISH":
+            self.marker_samples = 0
+            self.marker_seen_at = None
         if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS:
             self.crossing.armed = True  # Side sensors on now = the box edge.
 
@@ -720,11 +739,39 @@ class PolarityMixin:
     def _corner_too_soon(self):
         return self.side_run_active and self.quiet_before_run < CORNER_SIDE_QUIET_MS
 
+    marker_samples = 0
+    marker_seen_at = None
+
+    def _finish_step(self, pattern):
+        """TO_FINISH: marker-then-crossing counts as home too; never cross the field for it."""
+        now = self.clock.now_ms()
+        if self.clock.diff_ms(now, self.stage_started) >= FINISH_LEG_MAX_MS:
+            return self.stop("Home marker not found within %d ms; stopped" % FINISH_LEG_MAX_MS)
+        marker = (1, 1, 1, 0) if self.rack == "A" else (1, 1, 0, 1)
+        if tuple(pattern) == marker:
+            self.marker_samples += 1
+            if self.marker_samples >= core.MARKER_CONFIRMATIONS:
+                self.marker_seen_at = now
+        else:
+            self.marker_samples = 0
+        was_seen = self.finish_seen
+        result = common.RouteController._step(self, pattern)
+        if (result is None and self.finish_seen and not was_seen and self.marker_seen_at is not None
+                and self.clock.diff_ms(now, self.marker_seen_at) <= FINISH_MARKER_WINDOW_MS):
+            self.route_complete = True
+            return self.stop("Start area marker detected; %s route test complete; stopped"
+                             % self.profile["name"])
+        return result
+
     def _step(self, pattern):
         if (self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
             self._track_side_quiet(pattern, self.clock.now_ms())
-        if (self.stage == "TO_OUTER_CORNER" and not self.upper and self.action is None
+        if (self.stage == "TO_FINISH" and not self.finish_seen and self.action is None
+                and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            return self._finish_step(pattern)
+        if (self.stage == "TO_OUTER_CORNER" and self.action is None
                 and self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)
                 and (self._corner_too_soon() or (OUTER_CORNER_IGNORE_MS and self.clock.diff_ms(
@@ -732,6 +779,10 @@ class PolarityMixin:
             now = self.clock.now_ms()
             self.previous_now = now
             self.corner_samples = 0  # Side sensors do not count towards the corner yet.
+            if not getattr(self, "box_exit_seen", True) and self.box_exit_gate.observe(pattern):
+                # The start box edge is met inside this window: it must still be seen.
+                self.box_exit_seen = True
+                self.output("Start box edge crossed: now looking for the corner")
             return self._follow(pattern, now)
         if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
                 and self.action is None and self.terminal is None and len(pattern) == 4
@@ -785,11 +836,6 @@ def _a_lower_class():
                        "leg_timeout_ms": a_lower_test.LEG_TIMEOUT_MS, "ramp_duty": 0.60}
             common.RouteController.__init__(self, profile, drive, clock, gripper, output,
                                             test_pickup_bay, detector)
-
-        def _loaded_turn_contacts(self):
-            if self.slots[self.bay - 1] == "A6L":
-                return A6L_PICKUP_TURN_CONTACTS
-            return common.RouteController._loaded_turn_contacts(self)
     return ALowerRoute
 
 
@@ -924,6 +970,11 @@ def polarity_route(base):
                 if not 0 < POLARITY_RAMP_DUTY <= (1 if MAX_SPEED_MODE else 1 - core.ONE_SIDE_STEER):
                     raise ValueError("Ramp duty must leave room for steering corrections")
                 self.profile["ramp_duty"] = POLARITY_RAMP_DUTY
+
+        def _loaded_turn_contacts(self):
+            if self.upper or self.profile["name"] != "A lower":
+                return base._loaded_turn_contacts(self)  # B lower: the original count.
+            return LOWER_PICKUP_TURN_CONTACTS.get(self.bay, LOWER_PICKUP_TURN_DEFAULT)
     return PolarityRoute
 
 
@@ -1047,12 +1098,12 @@ class PolarityMission(mission_module.CompetitionMission):
         # forward drive (30 Nov). Start the timers after the save.
         now = self.clock.now_ms()
         side = "LEFT" if self.current.rack == "A" else "RIGHT"
-        # Before A upper, stop facing the ramp; otherwise reverse into the box at 1111.
+        # Before an upper round, stop facing the ramp; otherwise reverse onto the home line.
         reset_class = _HomeResetOneSide if HOME_RESET_ONE_SIDE_STOPS else mission_module._HomeReset
-        return reset_class(side, now, reverse_to_start=self.round_index + 1 != FROM_RAMP_ROUND)
+        return reset_class(side, now, reverse_to_start=self.round_index + 1 not in FROM_RAMP_ROUNDS)
 
     def _after_home_reset(self, pattern, now):
-        if self.round_index + 1 != FROM_RAMP_ROUND:
+        if self.round_index + 1 not in FROM_RAMP_ROUNDS:
             return mission_module.CompetitionMission._after_home_reset(self, pattern, now)
         self.reset = None
         self.round_index += 1

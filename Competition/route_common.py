@@ -177,11 +177,12 @@ class RouteController(lower.CompetitionController):
         return None
 
     def start_from_ramp(self, pattern):
-        """Start A upper from the heading confirmed by the home pivot."""
+        """Start an upper rack (A, or B mirrored) from the heading confirmed by the home pivot."""
         if self.stage != "READY":
             raise ValueError("Create a new controller for a deliberate new run")
-        if not self.upper or self.rack != "A" or not any(pattern[:2]) or self.gripper is None:
-            return self.stop("A upper needs a confirmed ramp heading and gripper; stopped")
+        if not self.upper or not any(pattern[:2]) or self.gripper is None:
+            return self.stop("%s needs a confirmed ramp heading and gripper; stopped" %
+                             self.profile["name"])
         now = self.clock.now_ms()
         self._stage("AU1_LOCK", now)
         self.output("Ramp heading confirmed: follow for 5 seconds before accepting the first fresh AU1 row")

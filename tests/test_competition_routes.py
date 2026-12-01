@@ -132,6 +132,10 @@ class RouteRig(Rig):
             self.feed("1100", core.SIDE_CONFIRMATIONS)
             if not c.box_exit_seen:
                 raise AssertionError("Start box edge not seen after the home pivot")
+        if hasattr(c, "_corner_too_soon"):
+            # Polarity route: side lines are ignored for 2 s after the pivot and a corner needs
+            # 1.5 s with no side sensor on before it.
+            self.feed("1100", 2100 // core.POLL_MS)
         self.feed("0001" if c.rack == "A" else "0010", core.SIDE_CONFIRMATIONS)
         self.pivot_to("COUNT_OUTER_LOADING")
 

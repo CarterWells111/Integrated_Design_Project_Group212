@@ -1677,11 +1677,12 @@ class RouteController(lower.CompetitionController):
         return None
 
     def start_from_ramp(self, pattern):
-        """Start A upper from the heading confirmed by the home pivot."""
+        """Start an upper rack (A, or B mirrored) from the heading confirmed by the home pivot."""
         if self.stage != "READY":
             raise ValueError("Create a new controller for a deliberate new run")
-        if not self.upper or self.rack != "A" or not any(pattern[:2]) or self.gripper is None:
-            return self.stop("A upper needs a confirmed ramp heading and gripper; stopped")
+        if not self.upper or not any(pattern[:2]) or self.gripper is None:
+            return self.stop("%s needs a confirmed ramp heading and gripper; stopped" %
+                             self.profile["name"])
         now = self.clock.now_ms()
         self._stage("AU1_LOCK", now)
         self.output("Ramp heading confirmed: follow for 5 seconds before accepting the first fresh AU1 row")
@@ -2007,6 +2008,10 @@ CORNER_SIDE_QUIET_MS = 1500
 
 HOME_LEG_RECOVERY_MS = 2500
 
+FINISH_MARKER_WINDOW_MS = 2000
+
+FINISH_LEG_MAX_MS = 10000
+
 MAIN_STEER_KEEPS_DIFFERENCE = True
 
 DESCENT_STAGES = ("TO_BOX_EDGE", "BOX_RETURN_CLEAR", "TO_RAMP_BASE")
@@ -2055,7 +2060,7 @@ A_LOWER_BAY_RIGHT_BIAS = 0.10
 
 A_UPPER_BAY_LEFT_BIAS = 0.15
 
-BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": -A_LOWER_BAY_RIGHT_BIAS,
+BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": 0,
                   "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_UPPER_BAY_LEFT_BIAS}
 
 A_LOWER_BAY_LINK_EXTRA_MS = 100
@@ -2338,7 +2343,7 @@ class PolarityMixin:
 
     def _bay_link(self, side, now):
         action = common.RouteController._bay_link(self, side, now)
-        if self.profile["name"] in ("A lower", "B lower") and A_LOWER_BAY_LINK_EXTRA_MS:
+        if self.profile["name"] == "A lower" and A_LOWER_BAY_LINK_EXTRA_MS:  # B lower: original link
             link = getattr(action, "link", action)  # Unwrap a trim wrapper if present.
             if not isinstance(link, core._BayLink):
                 link = action
@@ -2368,13 +2373,13 @@ class PolarityMixin:
 
     def _observe_spur_end(self, pattern, now):
         if self.upper and UPPER_RIGHT_ONLY_END_MS:
-            if tuple(pattern[:2]) == (0, 1):
+            if tuple(pattern[:2]) == ((0, 1) if self.profile["rack"] == "A" else (1, 0)):
                 if getattr(self, "right_only_since", None) is None:
                     self.right_only_since = now
                 elif self.clock.diff_ms(now, self.right_only_since) >= UPPER_RIGHT_ONLY_END_MS:
                     self.right_only_since = None
-                    self.output("Upper bay: front-right only for %d ms; treating as the bay end" %
-                                UPPER_RIGHT_ONLY_END_MS)
+                    self.output("Upper bay: front-%s only for %d ms; treating as the bay end" % (
+                        "right" if self.profile["rack"] == "A" else "left", UPPER_RIGHT_ONLY_END_MS))
                     self.drive.stop()
                     return True
             else:
@@ -2454,6 +2459,9 @@ class PolarityMixin:
         if stage == "TO_OUTER_CORNER":
             self.box_exit_seen = not (self.upper and EXIT_BOX_EDGE_BEFORE_CORNER)
             self.box_exit_gate = _PairCrossingGate()
+        if stage == "TO_FINISH":
+            self.marker_samples = 0
+            self.marker_seen_at = None
         if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS:
             self.crossing.armed = True  # Side sensors on now = the box edge.
 
@@ -2544,11 +2552,39 @@ class PolarityMixin:
     def _corner_too_soon(self):
         return self.side_run_active and self.quiet_before_run < CORNER_SIDE_QUIET_MS
 
+    marker_samples = 0
+    marker_seen_at = None
+
+    def _finish_step(self, pattern):
+        """TO_FINISH: marker-then-crossing counts as home too; never cross the field for it."""
+        now = self.clock.now_ms()
+        if self.clock.diff_ms(now, self.stage_started) >= FINISH_LEG_MAX_MS:
+            return self.stop("Home marker not found within %d ms; stopped" % FINISH_LEG_MAX_MS)
+        marker = (1, 1, 1, 0) if self.rack == "A" else (1, 1, 0, 1)
+        if tuple(pattern) == marker:
+            self.marker_samples += 1
+            if self.marker_samples >= core.MARKER_CONFIRMATIONS:
+                self.marker_seen_at = now
+        else:
+            self.marker_samples = 0
+        was_seen = self.finish_seen
+        result = common.RouteController._step(self, pattern)
+        if (result is None and self.finish_seen and not was_seen and self.marker_seen_at is not None
+                and self.clock.diff_ms(now, self.marker_seen_at) <= FINISH_MARKER_WINDOW_MS):
+            self.route_complete = True
+            return self.stop("Start area marker detected; %s route test complete; stopped"
+                             % self.profile["name"])
+        return result
+
     def _step(self, pattern):
         if (self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
             self._track_side_quiet(pattern, self.clock.now_ms())
-        if (self.stage == "TO_OUTER_CORNER" and not self.upper and self.action is None
+        if (self.stage == "TO_FINISH" and not self.finish_seen and self.action is None
+                and self.terminal is None and len(pattern) == 4
+                and all(type(v) is int and v in (0, 1) for v in pattern)):
+            return self._finish_step(pattern)
+        if (self.stage == "TO_OUTER_CORNER" and self.action is None
                 and self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)
                 and (self._corner_too_soon() or (OUTER_CORNER_IGNORE_MS and self.clock.diff_ms(
@@ -2556,6 +2592,10 @@ class PolarityMixin:
             now = self.clock.now_ms()
             self.previous_now = now
             self.corner_samples = 0  # Side sensors do not count towards the corner yet.
+            if not getattr(self, "box_exit_seen", True) and self.box_exit_gate.observe(pattern):
+                # The start box edge is met inside this window: it must still be seen.
+                self.box_exit_seen = True
+                self.output("Start box edge crossed: now looking for the corner")
             return self._follow(pattern, now)
         if (self.stage == "TO_OUTER_CORNER" and not getattr(self, "box_exit_seen", True)
                 and self.action is None and self.terminal is None and len(pattern) == 4

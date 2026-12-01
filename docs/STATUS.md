@@ -16,6 +16,38 @@ The full delivery mission and the separate 16 November line-test program run in 
 | Indicators | Red for north and green for south, with mutually exclusive outputs and configurable amber behaviour. | Verify isolated outputs and confirm the amber policy for the start area. |
 | Optional traffic-light scoring | Pending. | Confirm the course IR receiver and signal before implementing or testing it. |
 
+## Polarity mission: ramp test, B upper mirror, B lower revert (30 November to 1 December 2026)
+
+Changes since 8ed26f4, from the ramp-only vehicle test and the full-mission logs:
+
+- **Ramp-only test (A upper from home, IR gate) succeeded** and delivered the box. Its log showed the
+  corner after the home base pivot was taken 1.75 s in, after the start box edge, and the real corner
+  was handled by line recovery. The 2 s ignore window and the 1.5 s side-quiet rule now apply to the
+  upper return too, and the start box edge is still observed inside the window.
+- **Home arrival:** the single-side marker (1110 / 1101) before the both-sides crossing now counts as
+  home (a 15.5 s leg crossed the field and took the far corner for home); the leg stops after 10 s
+  with "Home marker not found" instead.
+- **Full-power steering** keeps the left/right difference on the main line and on the ramp climb.
+- **Home reset:** the end-of-round log save no longer uses up the axle drive (timers start after it);
+  the pivot stops on the first line contact; the reverse stops on one confirmed side sensor; then
+  forward until a front sensor is on the line (at most 300 ms).
+- **Logging:** fixed-size ring buffers (a growing list failed with "memory allocation failed" at the
+  513th sample and killed the run), the last four runs kept, saved at round ends and while waiting
+  for the green light, and never raising. The live-save hook is cleared when a run ends (tests no
+  longer leave stray log files).
+- **B upper mirrors A upper:** both upper rounds start from the ramp heading (home pivot, no reverse,
+  IR wait, 5 s lock that ignores side lines), and the front-only bay end rule is mirrored.
+  `route_common.start_from_ramp` accepts either upper rack.
+- **B lower reverted to its original behaviour** (no bay-entry bias, original bay-link advance, original
+  loaded-turn contacts) after a B1L to B2L link failure; the A lower tuning (bias, +100 ms link,
+  1/4/3 loaded-turn contacts by bay) stays. The standalone B lower area test expects the original
+  800 ms link again.
+
+Verification: `python -m unittest discover -s tests -v` passed 491 tests; `python -m tools.simulate`
+finished DONE with 2 deliveries; bundles match their sources. Not yet verified on the vehicle: the full
+mission through rounds 3 and 4, the B upper from-ramp start, the reverted B lower links, and the home
+reset after the last changes.
+
 ## Polarity mission vehicle tuning, runs of 30 November 2026
 
 Changes from full-mission runs, each traced from the saved route logs:

@@ -261,8 +261,8 @@ class BLowerAreaTests(unittest.TestCase):
     def test_all_five_links_use_mirrored_al_pivots_and_exact_travel_times(self):
         rig = BLowerAreaRig(wrapped=True)
         rig.begin()
-        # The polarity layer mirrors A lower's extra 100 ms bay-link advance onto B lower.
-        forward_ms = 800 + rig.module.A_LOWER_BAY_LINK_EXTRA_MS
+        # B lower keeps its original bay-link advance (the A-lower extra is A only).
+        forward_ms = 800
         for bay in range(1, 6):
             with self.subTest(target=bay + 1):
                 rig.line_end()
@@ -352,8 +352,7 @@ class BLowerAreaTests(unittest.TestCase):
                     link = rig.controller._bay_link("RIGHT", rig.now)
                     self.assertEqual((link.first_side, link.second_side), ("RIGHT", "LEFT"))
                     self.assertEqual(link.reverse_ms, reference.reverse_ms)
-                    extra = area.module.A_LOWER_BAY_LINK_EXTRA_MS if rig is area else 0
-                    self.assertEqual(link.forward_ms, reference.forward_ms + extra)
+                    self.assertEqual(link.forward_ms, reference.forward_ms)
                     self.assertEqual(link.require_reverse_pair, reference.require_reverse_pair)
                     self.assertEqual(link.require_dark_advance, reference.require_dark_advance)
                     self.assertEqual(link.require_clear_exit, reference.require_clear_exit)
