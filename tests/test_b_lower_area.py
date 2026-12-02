@@ -358,7 +358,7 @@ class BLowerAreaTests(unittest.TestCase):
                     self.assertEqual(link.require_clear_exit, reference.require_clear_exit)
 
         area.controller.bay = 6
-        self.assertEqual(area.controller._loading_branch_target(), 6)
+        self.assertEqual(area.controller._loading_branch_target(), 2)
         self.assertEqual(area.controller.pickup_turn_contacts, area.module.AL_PICKUP_TURN_CONTACTS)
         self.assertEqual(modular.controller.pickup_turn_contacts, b_lower_test.PICKUP_TURN_CONTACTS)
 
@@ -374,10 +374,12 @@ class BLowerAreaTests(unittest.TestCase):
             rig.row("LEFT")
         self.assertEqual(rig.controller.branch.count, 0)
         self.assertIsNone(rig.controller.action)
-        for branch in range(1, 6):
-            rig.row("RIGHT")
-            self.assertEqual(rig.controller.branch.count, branch)
-            self.assertIsNone(rig.controller.action)
+        rig.row("RIGHT")  # Still among the rack lines.
+        self.assertEqual(rig.controller.branch.count, 0)
+        rig.clear_b_lower_rack()
+        rig.row("RIGHT")  # Pass Loading 4.
+        self.assertEqual(rig.controller.branch.count, 1)
+        self.assertIsNone(rig.controller.action)
         self.assertNotIn("OPEN", [event[1] for event in rig.servo])
         rig.row("RIGHT")
         self.assertEqual(rig.controller.action.side, "RIGHT")
@@ -443,7 +445,7 @@ class BLowerAreaTests(unittest.TestCase):
             self.assertEqual(rig.controller.destination, "Loading 3")
             self.assertEqual(rig.command, (0, 0))
             self.assertEqual([event[1] for event in rig.servo], ["CLOSE", "UP", "DOWN", "OPEN"])
-            self.assertTrue(any("branch 6/6" in message for message in rig.messages))
+            self.assertTrue(any("RIGHT branch 2/2 | COUNT_LOADING" in message for message in rig.messages))
 
     def test_bad_start_missing_entry_and_invalid_input_stop(self):
         rig = BLowerAreaRig()

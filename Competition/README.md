@@ -51,22 +51,31 @@ provisional settings below. Stopping the wheels retains the last servo command.
 only a planning layer; every manoeuvre is the existing route code.
 
 - DRV5055 Hall sensor on GP26 (ADC0, pin 31). The no-magnet level is measured at
-  start (keep boxes away from the sensor); a rise of 0.1 V or more is north, a fall
-  of 0.1 V or more is south (`HALL_THRESHOLD_V`).
+  start with boxes clear of the sensor. Both upper racks and A lower use 50 mV. B
+  lower uses 60 mV. A rise reaching the threshold is north, a fall is south.
 - Racks run in the usual order (A lower, A upper, B lower, B upper). At each bay end
   the robot drives 0.2 s further in (`HALL_APPROACH_MS`), reads the sensor, backs up the
   same 0.2 s, then picks up at the first magnet or moves on to the next bay.
-- North goes to a free Loading 1/2 (left), south to a free Loading 3/4 (right).
-  A rack's usual loading area is used if it is on that side and free.
-- When B1L carries a south box to Loading 4, the usual southbound re-entry has
-  already passed the branch. Continue to the confirmed right corner, turn left
-  around the outside of the corner and reacquire the aisle heading north. Pass
-  Loading 3 and enter Loading 4 at the second confirmed left branch.
+- North prefers Loading 1/2 (left) and south prefers Loading 3/4 (right). If both
+  preferred areas are occupied, use a free area on the other side. Choose the
+  rack's usual area if available on the selected side, otherwise the first free area.
+- At B2L the fronts must have seen the line together and accumulated 600 ms
+  with either front on the line. Three consecutive readings with both fronts
+  dark then start the Hall check.
+- From any B lower pickup, turn right onto the main aisle for a same-side drop.
+  Starting at the rack exit line, either side sensor seeing a line resets the
+  timer. After both sides stay clear for 2 s, the next right-only branch with a
+  front sensor on the line is Loading 4. The following right branch is Loading 3.
+- At Loading 4, reverse straight for 300 ms before lowering and opening the gripper.
+- After release, reverse straight until either side sensor is high for three
+  consecutive readings. If either side is already high when reversing starts,
+  first wait for three consecutive readings with both sides clear. The four-second
+  timeout runs from the start of reversing through both checks.
 - A loading area is recorded after the gripper release and exit manoeuvre
   complete. The mission reports success after all four dropoffs and home returns.
   If four rounds finish with an unserved area, the console lists it. This entry
   runs one pickup per rack and the gripper has no independent release feedback.
-- Upper racks turn towards the polarity side at the ramp base (existing outer-aisle
+- Upper racks turn towards the selected delivery side at the ramp base (existing outer-aisle
   path). A lower-rack box for the other side is carried to its aisle corner, pivots
   along the bottom line through home, and enters the other aisle with the existing
   outer-corner and loading stages.
@@ -91,8 +100,14 @@ only a planning layer; every manoeuvre is the existing route code.
   Loaded A-upper pickups reverse to either side marker. Stop to confirm it, advance 600 ms, then pivot left onto the descent line. The reverse timeout is four seconds. B upper uses a 1,000 ms loaded reverse and lower racks use 1,700 ms.
   For forward motion, final motor output adds one duty point equally on both sides to nonzero magnitudes, capped at 100%.
   Once spinning, the wheels keep the same commands while confirming front-pair contacts.
-- After an upper-rack pickup, the pivot out of the bay turns 150 ms past the line
-  (`UPPER_PICKUP_EXIT_EXTRA_MS`); it stopped short on 25 November.
+- B upper forward line following uses the same ten-point left-over-right trim as
+  A lower bay entry, with sensor steering applied on top. On either upper rack,
+  from IR release to the first bay, loss of both fronts commands straight-ahead
+  search at 60% left and 70% right before motor trim. Either front seeing the
+  line restores tracking; the existing five-second line-loss limit stops the search.
+- After an upper-rack pickup, A turns left and B turns right. Time the turn from the
+  first spin command after the advance and pause. At the first control tick after
+  1650 ms have elapsed, switch directly to forward drive regardless of line readings.
 - `button_main()` runs the mission from the GP22 button (pin 29 to GND pin 28): press and
   release to start from `1111`, press to stop. A new run requires a fresh press
   and release from the start pose. Idle, press and release each require 50 ms
@@ -132,22 +147,19 @@ Indicator LEDs (active high): amber GP28 flashes 0.5 s on / 0.5 s off for the wh
 red GP17 is on while carrying a north box and green GP27 while carrying a south box, from
 pickup until the dropoff sequence completes. All three switch off when the mission stops.
 
-A upper: after reversing out with a box and pivoting LEFT onto the centre line (a
-crossroads with bays on both sides), the pivot keeps turning `AU_EXIT_EXTRA_MS` (150 ms)
-after finding the line; on 26 November it stopped short.
-
 Further polarity-mission changes from the 26 November vehicle runs:
 - Round order: A lower -> B lower -> A upper -> B upper (`ROUND_ROUTES`). A upper starts
   from the home pivot straight up the ramp (`FROM_RAMP_ROUND`); other rounds reverse
   into the box at `1111` first. Upper rounds wait `RAMP_WAIT_MS` (5 s) before the ramp.
 - B lower mirrors A lower: bay entry biased left, bay-link advance +100 ms.
-- Upper racks: Hall threshold 0.03 V (`HALL_THRESHOLD_UPPER_V`); bay end on the first
+- Upper racks: Hall threshold 0.050 V (`HALL_THRESHOLD_UPPER_V`); bay end on the first
   dark reading, or front-right alone for 3 s (`UPPER_RIGHT_ONLY_END_MS`); after a pickup
   (A and mirrored B) and for an empty rack, reverse to the centre line, advance, and pivot
   skipping the adjacent line (`AU_EXIT_LINE = 2`) plus 150 ms. The empty-rack exit replaces
   the lower-rack 180 turn, which spun 360 on the upper crossroads.
 - Upper descent: box-edge and baseline crossings count when each side sensor lights within
-  300 ms of the other (`_PairCrossingGate`).
+  300 ms of the other (`_PairCrossingGate`). At the baseline, drive forward for
+  500 ms and pause for 150 ms before turning towards the selected loading aisle.
 - Ramp climb at 1.0 (`RAMP_CLIMB_DUTY`) and main-aisle following at 1.0
   (`POLARITY_MAIN_DUTY`), wheels capped at 1.0; timed manoeuvres keep their tuned speeds.
 - Open: on 26 November a north box at A5L read -0.146 V and was sent to the south side;
@@ -240,15 +252,12 @@ HIGH, which starts forward travel out of the spur. Each HIGH requires two
 consecutive samples, and both fronts must stay LOW for at least 100 ms between
 contacts. The pivot continues while confirming contacts and stops if the turn
 times out or the operator requests stop.
-A new side crossing starts RIGHT onto the
-main aisle; the first return branch has already been passed during re-entry,
-so a B6L pickup for Loading 3 counts six new RIGHT branches and enters with a RIGHT
-pivot, then releases, reverses, exits LEFT and returns home. LEFT-only branch
+A new side crossing starts the RIGHT turn onto the main aisle. After both sides stay clear
+for 2 s, pass Loading 4 and take the next RIGHT branch into Loading 3. The vehicle turns RIGHT,
+releases, reverses, exits LEFT and returns home. LEFT-only branch
 signals cannot select this unloading destination. `UNLOAD_SIDE = "RIGHT"` in
 `b_lower_test.py` sets this branch direction. Both wheels reverse at 60%
 until a side sensor confirms the main line.
-`UNLOAD_BRANCH_ADJUSTMENT = -1` records the already-passed branch without
-changing the symbolic map's original branch count.
 
 The area, full and modular BL entries advance the bay index when the LEFT pivot
 confirms the front pair. Missing link feedback times out.
@@ -411,11 +420,22 @@ pair after reversing. This revised file has not been uploaded or physically test
 ## Combined first competition
 
 Run `first_competition.py`, position the vehicle facing the ramp at `1111`,
-then press and release GP22 once. The rack order is A lower, A upper, B lower,
-then B upper. Each round selects a free loading area by polarity and returns
-home. Between rounds, turn towards the ramp from the side just travelled.
-Drive straight into the A upper approach after the first turn. After the later
-turns, reverse to stable `1111` and complete the stopped three-second preparation.
+then press and release GP22 once. The Hall mission runs A lower, B lower, A upper,
+then B upper. On the return from the A side, the last left turn puts the vehicle
+on the bottom line. Follow it straight past the first three left-sensor markers
+through the starting box. After the third marker clears, use the same corner
+approach as at the A aisle, mirrored left. The fourth turn requires five
+consecutive readings of 0010 (fronts off, left on, right off). An ordinary
+left stripe with the fronts still on is passed. Once the turn reacquires the
+line, start counting left
+branches from zero: Loading 3, Loading 4, then B1L. An A-lower delivery on
+the B side turns right after reversing out of the unloading spur. From Loading 3,
+B1L is the second fresh left branch. From Loading 4 it is the first.
+At B1L, the loaded turn resumes forward motion on the first reading from either
+front sensor after both have gone dark. B2L through B6L retain the three-contact
+turn in the competition mission.
+On return to the start box before an upper round, advance 0.50 s, pause 0.15 s,
+then pivot to face the ramp and check for green.
 After B upper comes home, the mission stops and reports whether all four
 loading areas have a completed dropoff sequence.
 
@@ -425,7 +445,7 @@ reset, sensor or servo failure stops the combined mission. A stop remains
 latched; the last servo command is retained. A completed-round counter records
 route execution, not secured packages, verified releases or official points.
 
-| Home reset setting in `first_competition.py` | Default |
+| Fixed-route test harness home reset setting in `first_competition.py` | Default |
 | --- | --- |
 | `HOME_RESET_REVERSE_DUTY` | 0.60, shared reverse duty |
 | `HOME_RESET_TIMEOUT_MS` | 4,000 ms after the pivot to find the start pose |
@@ -616,22 +636,23 @@ searching; uncertain readings stop. Test selection is never called Hall evidence
 
 | Entry | Outbound and search | Return and dropoff |
 | --- | --- | --- |
-| `b_lower_test.py` | From ramp-facing `1111`, drive forward 600 ms, then pivot RIGHT through `0000` to confirmed front-pair HIGH. Ignore the departure crossing; at the right outer corner pivot LEFT north. Count LEFT branches: Loading 3, Loading 4, B1L. Enter B1L on branch 3, then use RIGHT/LEFT direct connectors and a final slow RIGHT trim to FL=1/FR=0 through B6L. | At B6L exit pivot RIGHT south. The first branch is already passed; count six new RIGHT branches and enter Loading 3 RIGHT. After release/reverse, pivot LEFT south; at the home corner pivot RIGHT west. Finish at stable `1101` after a new both-side crossing. |
+| `b_lower_test.py` | From ramp-facing `1111`, drive forward 600 ms, then pivot RIGHT through `0000` to confirmed front-pair HIGH. Ignore the departure crossing; at the right outer corner pivot LEFT north. Count LEFT branches: Loading 3, Loading 4, B1L. Enter B1L on branch 3, then use RIGHT/LEFT direct connectors and a final slow RIGHT trim to FL=1/FR=0 through B6L. | At B6L exit pivot RIGHT south. After a 2 s gap with both sides clear, pass Loading 4 and enter Loading 3 on the next RIGHT branch. After release/reverse, pivot LEFT south; at the home corner pivot RIGHT west. Finish at stable `1101` after a new both-side crossing. |
 | `a_upper_test.py` | Drive north from `1111`. Require sides clear, both sides HIGH at the box exit, then sides clear again before counting. The first fresh LEFT branch is A1U; both sides may be HIGH at this upper row. Enter LEFT, then use RIGHT/LEFT direct connectors through A6U. | After pickup, reverse to the main aisle, advance 600 ms and turn LEFT south. Count five upper rows, then the box upper edge; do not turn there. Clear it and observe the next both-side crossing at the start baseline. Turn RIGHT west, then RIGHT north at the left outer corner. Enter Loading 2 on its first RIGHT branch. Release/reverse, pivot RIGHT south, then LEFT east at the home corner. Finish at stable `1110` after a new both-side crossing. |
 | `b_upper_test.py` | Same box/ramp departure. The first fresh RIGHT branch is B1U. Enter RIGHT, then use LEFT/RIGHT direct connectors through B6U. | At B6U exit turn LEFT south. Count five upper rows, then pass the box upper edge and turn LEFT east only at the next baseline crossing. At the right outer corner pivot LEFT north. Skip Loading 3; enter Loading 4 on the second LEFT branch. Release/reverse, pivot LEFT south, then RIGHT west at the home corner. Finish at stable `1101` after a new both-side crossing. |
 
 If pickup is selected at bay k instead of bay 6, the descending upper-row count
-is k-1; k=1 proceeds directly towards the box edge. B lower's return branch
-base map count to Loading 3 is k+1; BL subtracts the one branch already passed
-at re-entry, giving k new observed branches. Other profile counts are unchanged.
+is k-1; k=1 proceeds directly towards the box edge. From any B lower bay, the first two fresh right branches after the
+2 s clear gap are Loading 4 and Loading 3, respectively.
 
 The upper startup sequence is **initial all HIGH -> side sensors LOW -> each
 side's first HIGH (exit box, together or staggered) -> sides LOW -> ramp**.
 The 24 November departure refinement latches left/right observations separately;
 the same stable-clearance and row-count gates still apply. Return/finish marker
 requirements remain unchanged.
-On return the map implies the reverse marker order: the box upper edge first,
-then the home baseline after a clear interval. These two crossings must remain
+After the last upper rack row is counted on descent, the robot follows the line
+for three seconds before accepting a fresh start-box edge. A marker that starts
+inside this interval must clear before another can count. The next crossing
+after the box edge and a clear interval is the home baseline. These two crossings must remain
 distinct on the vehicle. Neither time alone nor the first box edge establishes
 arrival at the baseline. Missing expected crossings produce a bounded stop.
 

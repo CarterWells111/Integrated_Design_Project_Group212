@@ -779,6 +779,12 @@ class DirectionPwmMotor:
             self._reverse = reverse
         self._pwm.duty_u16(int(abs(command) * 65535))
 
+def write_reverse_duties(drive, left, right):
+    """Pass calibrated reverse duties through adapters; plain drives take them directly."""
+    writer = getattr(drive, "write_reverse_duties", drive.write)
+    writer(left, right)
+
+
 class DifferentialDrive:
     """Map normalized wheel commands to explicitly configured motor signs.
 
@@ -811,6 +817,14 @@ class DifferentialDrive:
                 left = min(1.0, left + FORWARD_DUTY_BOOST)
             if right > 0:
                 right = min(1.0, right + FORWARD_DUTY_BOOST)
+        self._write_wheels(left, right)
+
+    def write_reverse_duties(self, left, right):
+        if not (-1 <= left <= 0 and -1 <= right <= 0):
+            raise ValueError("Reverse wheel duties must be between -1 and 0")
+        self._write_wheels(left, right)
+
+    def _write_wheels(self, left, right):
         try:
             self._left.write(left * self._left_sign)
             self._right.write(right * self._right_sign)

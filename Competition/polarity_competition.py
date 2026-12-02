@@ -3,13 +3,14 @@
 Planning layer only: line following, pivots, bay links, pickup turnaround,
 ramp, loading entry and home return all reuse the existing Competition code.
 
-For each rack (A lower, A upper, B lower, B upper, in that order):
+For each rack (A lower, B lower, A upper, B upper, in that order):
 - read the DRV5055 Hall sensor at each bay end; pick up at the first magnet;
 - north -> a free loading area on the left (Loading 1/2),
   south -> a free loading area on the right (Loading 3/4);
 - a lower-rack box for the other side is carried down its aisle, along the
   bottom line through home and into the other aisle;
-- return home, reset to face the ramp, and start the next rack.
+- after A lower, enter B lower on the fourth left marker from the A side,
+  or turn right out of a south dropoff and count from that unloading spur.
 """
 
 try:
@@ -22,14 +23,13 @@ except ImportError:
     import first_competition as mission_module
 
 core = common.core
-POLARITY_REVISION = "polarity-competition-v40"
+POLARITY_REVISION = "polarity-competition-v66"
 
 # DRV5055 Hall sensor on GP26 (ADC0, header pin 31). About 1.9 V with no magnet;
 # north raises the voltage, south lowers it.
 HALL_GPIO = 26
-HALL_THRESHOLD_V = 0.10
-# Upper racks read much weaker (+-0.04-0.05 V on 26 Nov against +-0.003 V noise).
-HALL_THRESHOLD_UPPER_V = 0.03
+HALL_THRESHOLD_V = 0.050
+HALL_THRESHOLD_UPPER_V = 0.050
 # Upper racks: past the bay line end the fronts soon see the loading-bay surface, so
 # the dark gap is short. Take the first dark reading as the line end (26 Nov).
 UPPER_SPUR_END_CONFIRMATIONS = 1
@@ -50,9 +50,8 @@ DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
 # bottom line through the middle of the box, where it turns. Turning at the first
 # crossing followed the box edge instead (26 Nov), so keep the two-crossing sequence.
 DESCENT_TURN_AT_FIRST_CROSSING = False
-# The box edge can already be under the side sensors when the last upper row has been
-# counted, and requiring a clear gap first skipped it, so the main line was taken as the
-# box edge (26 Nov). Count a crossing already in progress as the box edge.
+# On direct descent from bay 1 there are no return rows to count. The box edge
+# may already be under the side sensors when that descent starts.
 BOX_EDGE_COUNTS_IN_PROGRESS = True
 # After the home pivot the robot is still inside the start box: cross the box's side
 # edge again before looking for the outer corner (26 Nov: it turned left too early).
@@ -114,6 +113,7 @@ POLARITY_RAMP_DUTY = 0.80
 # Going up the ramp only: full power (26 Nov). Wheels are capped at 1.0, so steering
 # slows the inner wheel. Upper rows and the descent keep POLARITY_RAMP_DUTY.
 RAMP_CLIMB_DUTY = 1.0
+GREEN_LOST_RIGHT_BOOST = 0.10  # Duty points added to the forward line-search command.
 RAMP_CLIMB_STAGES = ("AU1_LOCK", "BOX_DEPART", "BOX_EXIT_CROSS", "BOX_EXIT_CLEAR")
 # Main-aisle line following (outbound, branch counting, return home) at full power
 # (26 Nov; was core.MAIN_FOLLOW_DUTY 0.85). Wheels capped at 1.0. Pivots, bay links,
@@ -143,11 +143,8 @@ MAIN_LINE_STAGES = ("DEPART", "TO_FIRST_CORNER", "COUNT_FIRST", "COUNT_NEXT", "C
                     "TO_CROSS_CORNER", "TO_REENTRY_CORNER")
 # Upper racks: the pivot out of the bay after a pickup stopped short (25 Nov).
 UPPER_PICKUP_EXIT_EXTRA_MS = 150
-# A upper: after reversing out with a box and pivoting onto the centre line (a
-# crossroads with bays on both sides), keep turning this long (26 Nov: stopped short).
+# Empty upper-rack exits use the second line and keep turning briefly past it.
 AU_EXIT_EXTRA_MS = 150
-# ...and the first line that pivot meets is the adjacent line, so skip it and stop on
-# the second (contacts within TURN_180_MERGE_MS count as one line; 26 Nov).
 AU_EXIT_LINE = 2
 # Reversing out of an upper bay: each wheel keeps reversing until its own side sensor
 # sees the centre line, so the robot squares up on it (26 Nov: it stopped as soon as
@@ -194,14 +191,13 @@ AMBER_FLASH_MS = 500  # on for this long, then off for this long
 # and steers left (right wheel faster).
 A_LOWER_BAY_RIGHT_BIAS = 0.10
 # Upper racks: A upper needs the right wheel 0.15 faster driving into its bays (steer
-# left, 26 Nov); B upper mirrors it (left wheel 0.15 faster).
+# left, 26 Nov). B upper uses the A-lower forward trim.
 A_UPPER_BAY_LEFT_BIAS = 0.15
 # Left-minus-right wheel difference while driving into each bay (SPUR_IN), per rack.
 # B lower has no bias: it is back to the original (30 Nov, "B lower was working before the A mirror").
 BAY_ENTRY_BIAS = {"A lower": A_LOWER_BAY_RIGHT_BIAS, "B lower": 0,
-                  "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_UPPER_BAY_LEFT_BIAS}
-# Lower racks (A and B): drive this much longer across to the next bay after the
-# bay-link pivot has found the line (26 Nov).
+                  "A upper": -A_UPPER_BAY_LEFT_BIAS, "B upper": A_LOWER_BAY_RIGHT_BIAS}
+# A lower and B upper share this extra straight travel between adjacent bays.
 A_LOWER_BAY_LINK_EXTRA_MS = 100
 # A6L is the last bay of the rack, so the loaded 180 sweeps fewer neighbouring lines than
 # bays 2-5 (which need 4 front contacts) and A1L (1). On 30 Nov the 4th contact was the
@@ -210,7 +206,7 @@ A_LOWER_BAY_LINK_EXTRA_MS = 100
 # 3rd contact, as B6L (3) already does. Not yet confirmed on the vehicle.
 A6L_PICKUP_TURN_CONTACTS = 3
 # Loaded 180 turn out of an A lower bay, by bay number: bay 1 stops on the first line, the end bay
-# on the 3rd, the others on the 4th contact. B lower keeps its own original count (3).
+# on the 3rd, the others on the 4th contact. B2L through B6L keep their original count (3).
 LOWER_PICKUP_TURN_CONTACTS = {1: 1, 6: A6L_PICKUP_TURN_CONTACTS}
 LOWER_PICKUP_TURN_DEFAULT = 4
 # Whole-run trace (30 Nov: the last 96 lines lost the start of the turn that went wrong).
@@ -317,12 +313,35 @@ class _HallApproach:
         return self.controller._decide_spur_end(now, self.reverse_powered)
 
 
-class _UpperExit(common._UpperAExit):
-    """The A-upper exit: square up on the centre line (each wheel stops on its own side
-    sensor), then advance and pivot, stopping on line AU_EXIT_LINE (skips the adjacent one)."""
+class _LoadedUpperPivot(core._Pivot):
+    """Advance and pause, then spin for a fixed time before resuming forward drive."""
+
+    SPIN_MS = 1650
 
     def __init__(self, now):
+        core._Pivot.__init__(self, "LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS)
+        self.spin_started = None
+
+    def step(self, drive, clock, now, pattern, output):
+        if self.spin_started is None:
+            if clock.diff_ms(now, self.started) < self.axle_ms + core.PIVOT_STOP_MS:
+                return core._Pivot.step(self, drive, clock, now, pattern, output)
+            self.spin_started = now  # First tick that actually commands the wheels to spin.
+        elapsed = clock.diff_ms(now, self.spin_started)
+        if elapsed < self.SPIN_MS:
+            self._spin(drive)
+            return None
+        output("Upper loaded turn: timed spin complete, forward at %d ms" % elapsed)
+        return "DONE"
+
+
+class _UpperExit(common._UpperAExit):
+    """Square up on the centre line and advance before the return pivot; B mirrors A."""
+
+    def __init__(self, now, loaded=True, mirrored_right_boost=0):
         common._UpperAExit.__init__(self, now)
+        self.loaded = loaded
+        self.mirrored_right_boost = mirrored_right_boost
         self.left_samples = 0
         self.right_samples = 0
         self.left_done = False
@@ -351,15 +370,23 @@ class _UpperExit(common._UpperAExit):
                 drive.stop()
                 self.samples = core.MARKER_CONFIRMATIONS  # Squared up: advance and pivot next.
                 output("Upper exit: both side sensors on the centre line")
+            elif self.mirrored_right_boost:
+                # B mirrors this action: its logical left wheel is the vehicle's right wheel.
+                base = core.REVERSE_DUTY if self.left_done or self.right_done else core.STRAIGHT_REVERSE_DUTY
+                core.write_reverse_duties(drive, 0 if self.left_done else -min(1, base + self.mirrored_right_boost),
+                                          0 if self.right_done else -base)
             else:
                 drive.write(0 if self.left_done else -core.REVERSE_DUTY,
                             0 if self.right_done else -core.REVERSE_DUTY)
             return None
         if self.pivot is None and self.samples >= core.MARKER_CONFIRMATIONS:
-            self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
-                                     line_number=AU_EXIT_LINE,
-                                     merge_ms=core.TURN_180_MERGE_MS,
-                                     timeout_ms=core.TURN_180_TIMEOUT_MS)
+            if self.loaded:
+                self.pivot = _LoadedUpperPivot(now)
+            else:
+                self.pivot = core._Pivot("LEFT", now, axle_ms=common.AU_EXIT_FORWARD_MS,
+                                         line_number=AU_EXIT_LINE,
+                                         merge_ms=core.TURN_180_MERGE_MS,
+                                         timeout_ms=core.TURN_180_TIMEOUT_MS)
         return common._UpperAExit.step(self, drive, clock, now, pattern, output)
 
 
@@ -412,6 +439,10 @@ class _RecordingDrive:
         if left * right < 0:
             self.last_pivot = (left, right)
 
+    def write_reverse_duties(self, left, right):
+        core.write_reverse_duties(self.drive, left, right)
+        self.last = (left, right)
+
     def stop(self):
         self.drive.stop()
         self.last = (0, 0)
@@ -440,10 +471,13 @@ class _BiasDrive:
 class _KeepDifferenceDrive:
     """Clamp to 1.0 by lowering both wheels together, so left minus right is unchanged."""
 
-    def __init__(self, drive):
+    def __init__(self, drive, bias=0):
         self.drive = drive
+        self.half_bias = bias / 2
 
     def write(self, left, right):
+        left += self.half_bias
+        right -= self.half_bias
         excess = max(left, right, 1.0) - 1.0
         self.drive.write(max(-1, left - excess), max(-1, right - excess))
 
@@ -496,6 +530,10 @@ class PolarityMixin:
         self.free = free
         self.polarity = None
         self.delivery_side = None
+        self.green_ramp_departure = False
+        self.green_loss_started = None
+        self.b_upper_exit_departure = False
+        self.baseline_left_search_ms = None
         self.cross = False
         self.hall_reading = None
         self.delivered = False
@@ -505,38 +543,38 @@ class PolarityMixin:
             setattr(self, name, value)
 
     def _begin(self, action, next_stage):
-        if (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
+        if self.upper and self.stage == "TO_RAMP_BASE" and next_stage == "TO_OUTER_CORNER":
+            action.axle_ms = 500  # Advance onto the box baseline before either delivery turn.
+        elif (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
                 and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
             action = _ExtraTurn(action, UPPER_PICKUP_EXIT_EXTRA_MS)
         elif (self.upper and self.profile["rack"] == "B" and self.stage == "SPUR_IN"
               and self.pickup_commanded and next_stage == "SPUR_EXIT"):
             # B upper mirrors A upper after a pickup: grip, reverse to the centre line,
-            # advance, pivot (RIGHT via the mirror) skipping the adjacent line, extra turn.
+            # advance, then confirm the timed pivot (RIGHT via the mirror).
             node = action
             while node is not None and not hasattr(node, "motion_factory"):
                 node = getattr(node, "action", None) or getattr(node, "then", None)
             if node is not None:
-                node.motion_factory = _UpperExit
+                node.motion_factory = lambda started: _UpperExit(started, mirrored_right_boost=0.10)
                 next_stage = "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE"
-                action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
         elif (self.upper and self.profile["rack"] == "A" and self.stage == "SPUR_IN"
               and self.pickup_commanded and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
             # A-upper exit: grip, reverse to the centre line, advance, pivot LEFT.
             grip = getattr(action, "then", action)  # Unwrap a forward approach.
             if getattr(grip, "motion_factory", None) is common._UpperAExit:
                 grip.motion_factory = _UpperExit
-            action = _ExtraTurn(action, AU_EXIT_EXTRA_MS)
         common.RouteController._begin(self, action, next_stage)
 
     def _bay_link(self, side, now):
         action = common.RouteController._bay_link(self, side, now)
-        if self.profile["name"] == "A lower" and A_LOWER_BAY_LINK_EXTRA_MS:  # B lower: original link
+        if self.profile["name"] in ("A lower", "B upper") and A_LOWER_BAY_LINK_EXTRA_MS:
             link = getattr(action, "link", action)  # Unwrap a trim wrapper if present.
             if not isinstance(link, core._BayLink):
                 link = action
             link.forward_ms += A_LOWER_BAY_LINK_EXTRA_MS
             if link.forward_ms >= core.BAY_LINK_FORWARD_TIMEOUT_MS:
-                raise ValueError("A-lower bay-link advance exceeds its timeout")
+                raise ValueError("%s bay-link advance exceeds its timeout" % self.profile["name"])
             self.output("%s: bay-link advance %d ms" % (self.profile["name"], link.forward_ms))
         return action
 
@@ -551,7 +589,7 @@ class PolarityMixin:
             # Empty upper rack: the lower-rack 180 turn counts the wrong lines on the
             # upper crossroads and spun 360 (26 Nov). Use the upper reverse-to-centre-
             # line exit instead (mirrored for B), with the extra turn.
-            exit_action = self._reflect(_UpperExit(now), self.spur_side == "RIGHT")
+            exit_action = self._reflect(_UpperExit(now, loaded=False), self.spur_side == "RIGHT")
             self.action = _ExtraTurn(exit_action, AU_EXIT_EXTRA_MS)
             self.next_stage = "COUNT_DOWN_ROWS"
             self.drive.stop()
@@ -590,7 +628,9 @@ class PolarityMixin:
             self.crossing = _PairCrossingGate()
 
     def hall_threshold(self):
-        return HALL_THRESHOLD_UPPER_V if self.upper else HALL_THRESHOLD_V
+        if self.upper:
+            return HALL_THRESHOLD_UPPER_V
+        return self.profile.get("hall_threshold_v", HALL_THRESHOLD_V)
 
     def _at_spur_end(self, now):
         self._hall_status("triggered; awaiting reading")
@@ -606,9 +646,11 @@ class PolarityMixin:
         if polarity is None:
             return False
         side = POLARITY_SIDE[polarity]
+        if not self.free[side]:
+            side = "B" if side == "A" else "A"
         free = self.free[side]
         if not free:
-            self.output("No free loading area for %s; leaving this box" % polarity)
+            self.output("All loading areas occupied; leaving this box")
             return False
         # Prefer this rack's usual (tested) loading area if it is on that side and free.
         destination = self.profile["destination"] if self.profile["destination"] in free else free[0]
@@ -625,6 +667,11 @@ class PolarityMixin:
         return True
 
     def _stage(self, stage, now):
+        # Search time is tracked only along the baseline after turning towards the B aisle.
+        self.baseline_left_search_ms = (0 if self.upper and self.stage == "TO_RAMP_BASE"
+                                        and stage == "TO_OUTER_CORNER" and self.outer_inward == "LEFT" else None)
+        self.b_upper_exit_departure = (self.stage == "SPUR_IN" and self.profile["name"] == "B upper"
+                                       and self.pickup_commanded and stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE"))
         if stage == "TO_BOX_EDGE" and DESCENT_TURN_AT_FIRST_CROSSING:
             stage = "TO_RAMP_BASE"  # Turn at the first crossing on the way down.
         if stage == "SPUR_IN" and self.hall is not None:
@@ -634,8 +681,7 @@ class PolarityMixin:
                 stage = "TO_CROSS_CORNER"
             elif self.pickup_commanded and self._loading_branch_count() == 0:
                 stage = "TO_REENTRY_CORNER"
-        if (self.stage == "LOADING_FORWARD" and stage == "TO_HOME_CORNER"
-                and self.delivery_side is not None):
+        if self.stage == "LOADING_FORWARD" and self.delivery_side is not None:
             self.free[self.delivery_side].remove(self.destination)
             self.delivered = True
             self.output("Dropoff sequence complete at " + self.destination)
@@ -649,23 +695,78 @@ class PolarityMixin:
         if stage == "TO_FINISH":
             self.marker_samples = 0
             self.marker_seen_at = None
-        if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS:
+        if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS and not self.box_edge_after_count:
             self.crossing.armed = True  # Side sensors on now = the box edge.
 
+    def _leg_timed_out(self, pattern, now):
+        if self.baseline_left_search_ms is None:
+            return common.RouteController._leg_timed_out(self, pattern, now)
+        # A blind interval has its own 30 s limit. Keep the normal limit for on-line travel.
+        elapsed = self.clock.diff_ms(now, self.stage_started) - self.baseline_left_search_ms
+        return (pattern[0] or pattern[1]) and elapsed >= self.profile["leg_timeout_ms"]
+
+    def _search_b_baseline(self, now):
+        if self.lost_since is None:
+            self.lost_since = now
+            self.output("B baseline after left turn: fronts dark, forward with +10 points on right")
+        if self.clock.diff_ms(now, self.lost_since) >= 30000:
+            return self.stop("B baseline after left turn: front line missing for 30 s; stopped")
+        self.steer = 0
+        self.drive.write(core.FOLLOW_DUTY, min(1.0, core.RIGHT_FOLLOW_DUTY + 0.10))
+        return None
+
+    def _resume_forward(self, pattern, now):
+        if self.baseline_left_search_ms is not None and not (pattern[0] or pattern[1]):
+            return self._search_b_baseline(now)
+        if self.b_upper_exit_departure and not (pattern[0] or pattern[1]):
+            if self.lost_since is None:
+                self.lost_since = now
+                self.output("B upper loaded exit: searching forward with +5 points on left")
+                # Discard partial side markers from before the gap.
+                self.branch.high_samples = self.branch.clear_samples = 0
+                self.crossing.left_at = self.crossing.right_at = None
+            if self.clock.diff_ms(now, self.lost_since) > 30000:
+                return self.stop("B upper loaded exit: line lost for over 30 s; stopped")
+            self.steer = 0
+            self.drive.write(min(1.0, core.FOLLOW_DUTY + 0.05), core.RIGHT_FOLLOW_DUTY)
+            return None
+        return common.RouteController._resume_forward(self, pattern, now)
+
     def _follow(self, pattern, now):
+        if self.baseline_left_search_ms is not None and not (pattern[0] or pattern[1]):
+            return self._search_b_baseline(now)
         stage = self.stage
-        if (POLARITY_MAIN_DUTY and stage in MAIN_LINE_STAGES
-                and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",))):
-            drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
-            # Caps each wheel at 1.0 (keeping the steering difference if asked).
-            self.drive = (_KeepDifferenceDrive(drive) if MAIN_STEER_KEEPS_DIFFERENCE
-                          else _BiasDrive(drive, 0))
+        if self.green_ramp_departure and (stage in RAMP_CLIMB_STAGES or stage == "COUNT_FIRST"):
+            if not (pattern[0] or pattern[1]):
+                if self.green_loss_started is None:
+                    self.green_loss_started = now
+                    self.output("Green departure: fronts dark, forward with +%d points on right"
+                                % round(100 * GREEN_LOST_RIGHT_BOOST))
+                if self.clock.diff_ms(now, self.green_loss_started) >= core.LINE_LOST_LIMIT_MS:
+                    return self.stop("Green departure: front line not recovered; stopped")
+                self.steer = 0
+                self.drive.write(core.FOLLOW_DUTY, min(1.0, core.RIGHT_FOLLOW_DUTY + GREEN_LOST_RIGHT_BOOST))
+                return None
+            if self.green_loss_started is not None:
+                self.output("Green departure: front line recovered, resuming line following")
+                self.green_loss_started = None
+
+        main_duty = (stage in MAIN_LINE_STAGES and POLARITY_MAIN_DUTY
+                     and not (self.upper and stage in RAMP_CLIMB_STAGES + ("COUNT_FIRST",)))
+        # Bay-entry trim is already applied in _follow_steered.
+        bias = (A_LOWER_BAY_RIGHT_BIAS if self.profile["name"] == "B upper" and stage != "SPUR_IN"
+                and (pattern[0] or pattern[1]) else 0)
+        if not (main_duty or bias):
+            return self._follow_inner(pattern, now)
+        drive, duty = self.drive, core.MAIN_FOLLOW_DUTY
+        self.drive = (_KeepDifferenceDrive(drive, bias) if MAIN_STEER_KEEPS_DIFFERENCE or bias
+                      else _BiasDrive(drive, 0))
+        if main_duty:
             core.MAIN_FOLLOW_DUTY = POLARITY_MAIN_DUTY
-            try:
-                return self._follow_inner(pattern, now)
-            finally:
-                self.drive, core.MAIN_FOLLOW_DUTY = drive, duty
-        return self._follow_inner(pattern, now)
+        try:
+            return self._follow_inner(pattern, now)
+        finally:
+            self.drive, core.MAIN_FOLLOW_DUTY = drive, duty
 
     def _follow_inner(self, pattern, now):
         stage = self.stage
@@ -766,7 +867,18 @@ class PolarityMixin:
     def _step(self, pattern):
         if (self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
-            self._track_side_quiet(pattern, self.clock.now_ms())
+            now = self.clock.now_ms()
+            self._track_side_quiet(pattern, now)
+            if self.baseline_left_search_ms is not None and self.lost_since is not None and (pattern[0] or pattern[1]):
+                self.baseline_left_search_ms += self.clock.diff_ms(now, self.lost_since)
+                self.lost_since = None
+            if self.b_upper_exit_departure and self.action is None:
+                if self.branch.count:
+                    self.b_upper_exit_departure = False  # First return row confirmed.
+                elif not (pattern[0] or pattern[1]):
+                    return self._resume_forward(pattern, now)
+                else:
+                    self.lost_since = None
         if (self.stage == "TO_FINISH" and not self.finish_seen and self.action is None
                 and self.terminal is None and len(pattern) == 4
                 and all(type(v) is int and v in (0, 1) for v in pattern)):
@@ -790,7 +902,7 @@ class PolarityMixin:
             # Still inside the start box: follow until the box edge has been crossed.
             now = self.clock.now_ms()
             self.previous_now = now
-            if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
+            if self._leg_timed_out(pattern, now):
                 return self.stop("TO_OUTER_CORNER stage timed out; stopped")
             if self.box_exit_gate.observe(pattern):
                 self.box_exit_seen = True
@@ -973,9 +1085,47 @@ def polarity_route(base):
 
         def _loaded_turn_contacts(self):
             if self.upper or self.profile["name"] != "A lower":
-                return base._loaded_turn_contacts(self)  # B lower: the original count.
+                return base._loaded_turn_contacts(self)
             return LOWER_PICKUP_TURN_CONTACTS.get(self.bay, LOWER_PICKUP_TURN_DEFAULT)
     return PolarityRoute
+
+
+class _OpeningALower(polarity_route(ROUTE_BASES[0])):
+    """Join B lower from the A-side baseline or directly from a south dropoff."""
+
+    def _dropoff_departure(self):
+        if self.delivery_side == "B":
+            return "RIGHT", "B_AISLE_HANDOFF"
+        return common.RouteController._dropoff_departure(self)
+
+    left_markers = 0
+    waiting_for_high = False  # Clear the line under the sensor after the A-side pivot.
+    stable_samples = 0
+
+    def _finish_step(self, pattern):
+        if self.home_corner != "LEFT":
+            return PolarityMixin._finish_step(self, pattern)
+        now = self.clock.now_ms()
+        if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
+            return self.stop("A lower to B lower: fourth left marker not found; stopped")
+
+        left_high = bool(pattern[2])
+        self.stable_samples = self.stable_samples + 1 if left_high == self.waiting_for_high else 0
+        if self.stable_samples >= core.SIDE_CONFIRMATIONS:
+            self.stable_samples = 0
+            self.waiting_for_high = not left_high
+            if left_high:
+                self.left_markers += 1
+                self.output("A lower to B lower: left marker %d/4" % self.left_markers)
+            elif self.left_markers == 3:
+                # The third stripe is clear. Approach and turn exactly as at the A
+                # aisle entrance, reflected left. Time the departure guard from
+                # the turn onto the baseline, not from the last stripe.
+                self.departure_started = self.stage_started
+                self.outer_inward = "LEFT"
+                self._stage("TO_FIRST_CORNER", now)
+                self.output("Three box markers cleared: seek B aisle left corner (0010)")
+        return self._follow(pattern, now)
 
 
 class PolarityMission(mission_module.CompetitionMission):
@@ -984,7 +1134,8 @@ class PolarityMission(mission_module.CompetitionMission):
     def __init__(self, drive, clock, gripper, output=print, hall=None, light=None, leds=None):
         mission_module.CompetitionMission.__init__(
             self, _RecordingDrive(drive), clock, gripper, output,
-            route_factories=tuple(polarity_route(ROUTE_BASES[i]) for i in ROUND_ROUTES))
+            route_factories=tuple(_OpeningALower if i == 0 else polarity_route(ROUTE_BASES[i])
+                                  for i in ROUND_ROUTES))
         if hall is None:
             hall = board_hall_sensor()
         self.hall = hall
@@ -1006,7 +1157,7 @@ class PolarityMission(mission_module.CompetitionMission):
         # Include home reset commands, which bypass the rack controller.
         return self.drive
 
-    def _begin_round(self, pattern, from_ramp=False):
+    def _begin_round(self, pattern, from_ramp=False, b_branches_passed=None):
         if (self.round_index in UPPER_ROUND_INDEXES and self.pending_round is None
                 and not (USE_IR_TRAFFIC_LIGHT and self.light.is_green())):
             # Facing the ramp and the traffic light: hold before going up.
@@ -1020,14 +1171,23 @@ class PolarityMission(mission_module.CompetitionMission):
                 else "waiting %d ms" % RAMP_WAIT_MS))
             flush_trace()  # Stationary: write the log so far.
             return None
+        wait = self.pending_round
         self.pending_round = None
         self.current = self.factories[self.round_index](
             self.drive, self.clock, self.gripper, self.output, hall=self.hall, free=self.free)
         self.state = "RUN_ROUND"
         self.output("ROUND %d/4 starting | %s | free: %s" % (
             self.round_index + 1, POLARITY_REVISION, self.free))
-        if from_ramp:
-            result = self.current.start_from_ramp(pattern)
+        self.current.green_ramp_departure = self.current.upper and USE_IR_TRAFFIC_LIGHT
+        if b_branches_passed is not None:
+            self.current.first_bay_branches -= b_branches_passed
+            self.current._stage("COUNT_FIRST", self.clock.now_ms())
+            # The exit pivot already set forward drive. The fresh counter starts disarmed.
+            result = None
+        elif from_ramp:
+            # A stationary wait preserves the heading seen at the home pivot.
+            heading_at_wait = bool(self.current.green_ramp_departure and wait and any(wait[0][:2]))
+            result = self.current.start_from_ramp(pattern, heading_confirmed=heading_at_wait)
         else:
             result = self.current.start(pattern)
         return None if result is None else self.stop("Round start failed: " + str(result))
@@ -1068,7 +1228,22 @@ class PolarityMission(mission_module.CompetitionMission):
                 return self._begin_round((1, 1, 1, 1))
             return None
         if self.state != "WAIT_GREEN" or self.terminal is not None:
-            return mission_module.CompetitionMission._step(self, pattern)
+            result = mission_module.CompetitionMission._step(self, pattern)
+            if result is not None or self.state != "RUN_ROUND" or self.round_index != 0:
+                return result
+            a = self.current
+            if a.stage == "B_AISLE_HANDOFF" and a.delivered:
+                passed = common.field_map.first_branch(a.outer_aisle, a.destination)
+                self.output("A lower complete: right turn out of %s confirmed, entering B lower" % a.destination)
+            elif a.stage == "COUNT_FIRST" and a.left_markers == 3:
+                passed = 0
+                self.output("A lower complete: fourth left corner confirmed, entering B lower")
+            else:
+                return None
+            a.route_complete = True
+            self.completed_rounds += 1
+            self.round_index += 1
+            return self._begin_round(pattern, b_branches_passed=passed)
         self.drive.stop()
         if USE_IR_TRAFFIC_LIGHT:
             if not self.light.is_green():
@@ -1123,6 +1298,7 @@ HOME_RESET_EXTRA_TURN_MS = 0  # Was 150: with the axle drive working, it swung p
 # the centre line and the robot faces the ramp straight (30 Nov: it was not centred, then left
 # the home area crooked and turned too early).
 HOME_RESET_AXLE_EXTRA_MS = 0  # Was 150 (30 Nov); the drive was being skipped, not too short.
+HOME_RAMP_ADVANCE_MS = 500  # Forward travel inside the start box before facing the ramp.
 # After a side sensor finds the home line while reversing, drive forward until a front
 # sensor is on it (this many samples in a row), at most this long, so the robot sits on the
 # line instead of just behind it (30 Nov: it stopped with only SL on the line and the fronts
@@ -1136,9 +1312,9 @@ class _HomeResetOneSide(mission_module._HomeReset):
 
     def __init__(self, side, now, reverse_to_start=True):
         mission_module._HomeReset.__init__(self, side, now, reverse_to_start)
-        self.pivot = core._PivotPlus(
-            core._Pivot(side, now, axle_ms=core.HOME_RESET_AXLE_MS + HOME_RESET_AXLE_EXTRA_MS),
-            HOME_RESET_EXTRA_TURN_MS)
+        axle_ms = (core.HOME_RESET_AXLE_MS + HOME_RESET_AXLE_EXTRA_MS
+                   if reverse_to_start else HOME_RAMP_ADVANCE_MS)
+        self.pivot = core._PivotPlus(core._Pivot(side, now, axle_ms=axle_ms), HOME_RESET_EXTRA_TURN_MS)
         self.pivot.side = side
         self.forward_started = None
         self.front_samples = 0

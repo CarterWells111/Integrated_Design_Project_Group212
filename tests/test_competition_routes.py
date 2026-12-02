@@ -37,6 +37,11 @@ class RouteRig(Rig):
             self.feed("0010", core.SIDE_CONFIRMATIONS)
             self.pivot_to("COUNT_FIRST")
 
+    def clear_b_lower_rack(self):
+        c = self.controller
+        if c.stage == "COUNT_LOADING" and c.rack == "B" and not c.upper:
+            self.feed("1100", 2000 // core.POLL_MS + 1)
+
     def row(self, side):
         self.feed("1100", core.SIDE_CONFIRMATIONS)
         self.feed("1111" if self.controller.upper and self.controller.stage in (
@@ -57,6 +62,10 @@ class RouteRig(Rig):
     def exit_pivot_to(self, target):
         """pivot_to, feeding one extra line contact for each line the exit pivot skips."""
         pivot = self._exit_pivot()
+        if hasattr(pivot, "spin_started"):
+            self.until(lambda: self.controller.stage == target and self.controller.action is None,
+                       "1100", limit=250)
+            return
         lines = getattr(pivot, "line_number", 1)
         if lines <= 1:
             return self.pivot_to(target)
@@ -117,6 +126,8 @@ class RouteRig(Rig):
         first = self.box_edge_stage()
         if c.stage != first:
             raise AssertionError("Did not clear the remaining upper rows")
+        if c.bay > 1:
+            self.feed("1100", route_common.BOX_EDGE_IGNORE_AFTER_ROW_MS // core.POLL_MS)
         if first == "TO_BOX_EDGE":
             self.feed("1100", 5)
             self.feed("1111", 3)  # Upper edge of the box, keep driving south.
@@ -146,6 +157,7 @@ class RouteRig(Rig):
             target = field_map.first_branch(c.outer_aisle, c.destination)
             side = c.outer_inward
         else:
+            self.clear_b_lower_rack()
             target = c._loading_branch_target()
             side = route_common.opposite(c.spur_side)
         for unused in range(target):
@@ -282,7 +294,7 @@ class AdditionalRoutesTests(unittest.TestCase):
         self.assertIn("B6L exit: RIGHT towards Loading 3", rig.messages)
         self.assertIn("route test complete", rig.loading_and_home())
         counted = [m for m in rig.messages if m.endswith("COUNT_LOADING")]
-        self.assertEqual(len(counted), 6)
+        self.assertEqual(len(counted), 2)
         self.assertIn("Pivoting RIGHT into Loading 3", rig.messages)
 
     def test_lower_loading_count_does_not_accept_a_bilateral_marker(self):

@@ -48,6 +48,211 @@ finished DONE with 2 deliveries; bundles match their sources. Not yet verified o
 mission through rounds 3 and 4, the B upper from-ramp start, the reverted B lower links, and the home
 reset after the last changes.
 
+On 1 December 2026 the Pico 2 received the First Competition package from dec5e75. All nine installed files matched their package SHA-256 hashes. A soft reboot reached the GP22 standby prompt. The full four-round vehicle test is pending.
+
+## A lower to B lower on the fourth left marker (1 December 2026)
+
+In v41 the A-side return crosses the starting box and turns into the B aisle on the fourth
+distinct left marker. B lower then counts Loading 3, Loading 4 and B1L from zero. The B-side
+return after a south delivery still uses the home reset. All 494 desktop tests passed,
+including wide and flickering marker signals and both missing-marker and turn timeouts.
+The Pico 2 rebooted to GP22 standby after SHA-256 readback of all nine files. Field test pending.
+
+The v41 vehicle trace showed A aisle entry on 0001 and B entry on 1110. After the first
+B branch, the fronts lost the line and the operator stopped the run. In v42, once the third
+box stripe clears, the approach uses the shared first-corner controller mirrored left (0010)
+and carries its exit drive command through to B branch counting. Four focused replay tests
+passed. All nine files matched the v42 kit on the Pico 2 and it rebooted to GP22 standby.
+The revised corner still needs a track run.
+
+## Upper-rack turnaround test (1 December 2026)
+
+The v42 upper-only test was deployed first. GP22 starts A upper from the ramp-facing
+1111 pose, followed by B upper and a stop at home. Only main.py changed. A targeted replay
+exercised both loaded exits, the between-rack reset and the final stop. All nine board files
+matched the test kit, and the upper-test GP22 prompt appeared after reboot. The physical
+turnaround is pending operator testing.
+
+The v43 upper-only test was deployed next. On a loaded exit, A turns left and B turns right. The
+spin clock starts at the first rotation command. Three consecutive paired front-HIGH samples
+within 1400-1600 ms start forward travel immediately. A missed window latches a stop.
+Six focused checks passed, including both turn directions, the inclusive deadline, signal
+dropout and the empty-rack exit. All nine files matched on readback; reboot reached
+upper-test GP22 standby. Physical turn alignment awaits the next run.
+
+The v43 A4U run stopped at the turn deadline. The saved trace shows a paired front
+reading before the acceptance window and only the left front HIGH at the stop. In v44,
+paired front readings accumulate across gaps from the start of rotation. Three samples
+allow forward drive from 1400 through 1600 ms; otherwise the mission stops with the count.
+Three focused replays passed for both racks. All nine installed files matched the v44 kit
+and reboot reached the upper-only GP22 prompt. Field confirmation is pending.
+
+The v45 upper-only test holds both loaded return turns for 1650 ms from the first spin
+command. The first poll at or after that time releases to forward drive with three
+accumulated paired-front readings, or stops with the observed count. Three focused
+replays passed for both directions; all nine files matched and the Pico rebooted to the
+upper-test GP22 prompt. Track validation is pending.
+
+In upper-only v46, loaded turns count paired front readings only from 1400 through
+1650 ms of actual rotation. At 1650 ms the turn ends and three accumulated pairs allow
+forward travel. Otherwise the mission stops. Three targeted checks passed on both routes;
+nine installed files matched and the board rebooted to GP22 standby. Track test pending.
+
+The v46 A-upper run stopped with zero paired readings in its acceptance window.
+Upper-only v47 uses a fixed 1650 ms spin after loaded pickup on both racks. It
+resumes forward drive on the first poll at or after that time regardless of the
+front sensors. Focused replays covered all four front patterns and the observed
+1661 ms decision tick. All nine files matched and the Pico rebooted to upper-test
+GP22 standby. Physical alignment awaits a track run.
+
+In the v47 B-upper run, the fronts went dark about 0.8 s after IR release.
+The logged wheels ran at 61% each until a front saw the line again about 3 s
+later. In v48, B-upper forward tracking uses the ten-point left-wheel trim
+from A-lower bay entry. On upper green-light departures up to the first bay,
+two dark fronts command 60% left and 65% right before motor trim. Either
+front reacquires tracking; continuous loss for 5 s stops the mission.
+Seven focused checks passed. All nine installed files matched the v48 kit and
+the Pico rebooted to upper-test GP22 standby. Track verification is pending.
+
+Upper-only v49 advances 500 ms in the start box before the ramp-facing pivot.
+Loss of both fronts after green commands 60% left and 70% right before motor trim.
+Three focused checks passed. The Pico verified all nine files and rebooted to
+upper-test GP22 standby. Track verification is pending.
+
+Upper-only v50 advances 500 ms at the second crossing on the upper descent,
+then pauses for 150 ms before either loading-aisle turn. Two focused descent
+checks passed. All nine Pico files matched the kit and the upper test rebooted
+to GP22 standby. Track verification is pending.
+
+Upper-only v51 sets the B-upper straight advance between adjacent bays to 900 ms.
+A focused check covered all four rack timings. All nine Pico files matched the kit after upload.
+The board rebooted to GP22 standby. Track verification is pending.
+
+The B-upper-only v51 test changes the boot entry to run a single B upper round.
+A focused replay checked the green-light start, 900 ms bay link and stop at home.
+All nine deployed files matched the kit and the B-upper GP22 prompt appeared.
+
+B-upper-only v52 adds ten duty points to the physical right wheel while reversing
+with a box. Both wheels reversing use 61% left and 71% right. Each wheel still
+stops on its own confirmed side line. Three focused tests passed.
+All nine board files matched the kit and the B-upper GP22 standby prompt appeared.
+
+The operator reported the B-upper-only v52 test worked. The combined upper v52
+kit restores the A-upper then B-upper entry and keeps the eight v52 support files.
+A focused replay covered both starts, the handoff and the final stop. The Pico
+verified all nine installed files and rebooted to the upper-test GP22 prompt.
+
+Combined upper v53 drives forward at 65% left and 60% right before motor trim
+when both fronts lose the line after the B-upper loaded pivot. Either front
+resumes tracking. Continuous loss over 30 s stops the route. The first return
+row or start-box edge ends this departure rule. Five focused checks passed.
+All nine installed files matched the kit and the Pico rebooted to upper-test GP22 standby.
+
+Combined upper v54 searches forward at 60% left and 70% right before motor trim
+after the start-box baseline left turn towards B. Either front restores tracking.
+A continuous 30 s loss stops the route. Box-edge and outer-corner recognition
+remain active throughout the leg. Four focused checks passed.
+The Pico verified all nine installed files and rebooted to upper-test GP22 standby.
+
+The operator confirmed the upper v54 test worked. Full competition v54 restores
+the A lower, B lower, A upper, B upper entry and keeps the eight v54 support files.
+The entry and four-round replay with all six balanced polarity orders passed.
+All nine installed files matched the kit and First competition rebooted to GP22 standby.
+
+Full competition v55 joins B lower directly after an A-lower south delivery.
+After release and reverse, the confirmed right pivot starts a fresh B1L count:
+two new left branches from Loading 3 or one from Loading 4. Focused checks covered
+both origins, failed alignment, the A-side handoff and six balanced four-round replays.
+All nine files matched on readback and the Pico rebooted to First competition GP22 standby.
+
+Full competition v56 resumes forward travel on the first fresh front reading
+after both fronts clear the starting line during a loaded B1L turn. Five focused
+checks covered single-sensor alignment, timeout, adjacent bays and four-round replay.
+All nine installed files matched on readback and First competition rebooted to GP22 standby.
+
+Full competition v57 sends a south box from B1L directly to Loading 4 on the first
+fresh right branch after the exit pivot. The v56 vehicle trace showed 1101 on this
+approach while the controller was seeking the bottom corner. Focused replays covered
+the first right reading through release, a failed entry pivot with the box retained,
+and the six balanced four-round polarity orders. All nine installed files matched
+on readback and the Pico booted to GP22 standby. Physical unloading awaits a track test.
+
+Full competition v58 updates the unloading exit after the v57 track run. At Loading 3
+the sides were clear on the first reverse command and the exit marker appeared 1.56 s
+later. At Loading 4 the right sensor was already high and triggered a turn after 26 ms.
+When reversing starts over a marker, the robot now waits for three consecutive clear
+readings on both sides, then three consecutive readings with either side high. Reverse
+starts immediately and the four-second deadline covers the entire manoeuvre up to the
+pivot. Five focused checks passed for both sensor histories, timeout and the B1L handoff.
+All nine v58 files matched on the Pico and the GP22 standby prompt appeared after reboot.
+The revised reverse at Loading 4 awaits an on-track test.
+
+Full competition v59 counts every fresh right branch on same-side B lower returns.
+The v58 trace picked SOUTH at B3L for Loading 4 and issued the turn at branch 2/2.
+From B3L the correct sequence is B2L, B1L, Loading 4, Loading 3. Each marker counts
+on its first right-only reading with a front on the line after stable side clearance.
+Six focused checks passed, covering all twelve bay/destination combinations, held
+markers, an entry timeout and the modular and standalone B lower returns.
+All nine files matched on Pico readback and the GP22 standby prompt appeared.
+The new B3L return awaits track verification.
+
+Full competition v60 uses a 600 ms minimum of visible-line travel to recognise the
+end of B2L. The operator confirmed the v59 run reached the physical end. Its saved
+front readings span 714 ms before both fronts went dark, and the 800 ms guard missed
+the end. In a focused replay, three dark readings after those saved observations
+started the Hall check. Simulated magnetic cargo triggered CLOSE and an empty bay
+was skipped. Shorter travel, missing front-pair evidence and adjacent-bay thresholds
+were checked separately. All nine files matched on Pico readback and GP22 standby
+was confirmed. The first physical B2L pickup with this threshold remains to be tested.
+
+Full competition v61 sets the A and B lower Hall thresholds to a 60 mV rise for
+north and a 60 mV fall for south, relative to the calibrated start baseline.
+For the recorded 1.984 V baseline, the B2L reading of 1.908 V now classifies as
+south and the B6L reading of 2.016 V remains below threshold. Four focused Hall
+tests passed, including the lower threshold in both directions and the separate
+30 mV upper threshold. All nine Pico files matched on readback. The full mission
+booted to GP22 standby and awaits the next physical pickup.
+
+Full competition v62 sets both lower racks to a 50 mV Hall threshold in either
+direction from the startup baseline. Replaying the v61 readings against 2.038 V
+classifies the first bay (A1L, -52 mV) as south and the A5L reading (+28 mV) as
+below threshold. Four focused Hall checks passed. The Pico matched all nine files
+on readback and booted to GP22 standby. The new threshold awaits a track run.
+
+Full competition v63 uses a 60 mV Hall threshold in both directions at B lower.
+A lower uses 50 mV and the upper racks use 30 mV. The B1L reading from v62
+(1.986 V against a 2.039 V baseline) falls below the new B threshold. Four focused
+Hall checks passed. All nine installed files matched on readback and the Pico
+returned to GP22 standby. The B lower threshold awaits on-track verification.
+
+Full competition v64 starts a three-second box-edge exclusion when an upper return
+counts its final rack row. The robot continues following the line. A marker that
+starts during the exclusion must clear before a later crossing can count. Bay 1
+returns with no rows to count use their existing box-edge sequence. Five focused
+checks passed, including the v62 16 ms event, a marker held across the deadline,
+a fresh crossing at exactly three seconds, and the subsequent baseline turn.
+All nine files matched on the Pico and it booted to GP22 standby. Track verification
+of the new timing is pending.
+
+Full competition v65 identifies the B lower same-side loading branches by the
+clear stretch after the rack. Either side seeing a rack line restarts the wait.
+After both sides stay clear for 2 s, Loading 4 is the first fresh right branch
+and Loading 3 is the second. The timer runs through the rack exit pivot. In a
+replay of the v64 B2L return, v65 turned at the first recorded right branch for
+Loading 4 and the second for Loading 3. Six focused checks passed, including
+both destinations from all six bays. The Pico readback matched the nine-file
+kit and the GP22 standby prompt returned. Physical track testing is pending.
+
+Full competition v66 uses a 50 mV Hall threshold in both directions on A and B
+upper. If a box's preferred side is full, the route chooses a free area on the
+other side and records occupancy after delivery. Loading 4 backs straight for
+300 ms with the claw closed before the usual tilt, release and exit. Seven
+focused tests passed, including all-north and all-south four-round missions
+and a stop during the backoff. Replaying the v65 upper Hall readings with
+Loading 3 and 4 occupied selected A4U for Loading 2 and B3U for Loading 1.
+All nine installed files matched the kit and the Pico returned to GP22 standby.
+Physical timing and placement await a track run.
+
 ## Polarity mission vehicle tuning, runs of 30 November 2026
 
 Changes from full-mission runs, each traced from the saved route logs:

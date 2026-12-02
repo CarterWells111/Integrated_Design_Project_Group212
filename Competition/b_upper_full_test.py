@@ -523,6 +523,11 @@ class DirectionPwmMotor:
             self._reverse = reverse
         self._pwm.duty_u16(int(abs(command) * 65535))
 
+def write_reverse_duties(drive, left, right):
+    """Pass calibrated reverse duties through adapters; plain drives take them directly."""
+    writer = getattr(drive, "write_reverse_duties", drive.write)
+    writer(left, right)
+
 class DifferentialDrive:
     """Map normalized wheel commands to explicitly configured motor signs.
 
@@ -555,6 +560,14 @@ class DifferentialDrive:
                 left = min(1.0, left + FORWARD_DUTY_BOOST)
             if right > 0:
                 right = min(1.0, right + FORWARD_DUTY_BOOST)
+        self._write_wheels(left, right)
+
+    def write_reverse_duties(self, left, right):
+        if not (-1 <= left <= 0 and -1 <= right <= 0):
+            raise ValueError("Reverse wheel duties must be between -1 and 0")
+        self._write_wheels(left, right)
+
+    def _write_wheels(self, left, right):
         try:
             self._left.write(left * self._left_sign)
             self._right.write(right * self._right_sign)
@@ -812,7 +825,7 @@ class _HomeReset:
             drive.write(-HOME_RESET_REVERSE_DUTY, -HOME_RESET_REVERSE_DUTY)
         return None
 core = _BundleNamespace()
-for _bundle_name in ('SENSOR_GPIOS', 'POWERED_LEFT_FORWARD_SIGN', 'FORWARD_DUTY_BOOST', 'STRAIGHT_REVERSE_DUTY', 'PHYSICAL_PIVOT_DUTY', 'POWERED_ROUTE_REVISION', 'LOADING_BAY', 'DROPOFF_BAY', 'FOLLOW_DUTY', 'RIGHT_FOLLOW_DUTY', 'MAIN_FOLLOW_DUTY', 'MAIN_LINE_STAGES', 'ONE_SIDE_STEER', 'BAY_ONE_SIDE_STEER', 'BAY_PIVOT_EXTRA_MS', 'STEER_RAMP', 'STEER_STEP', 'POLL_MS', 'START_SIDE_IGNORE_MS', 'SIDE_CONFIRMATIONS', 'MARKER_CONFIRMATIONS', 'LINE_LOST_LIMIT_MS', 'RECOVER_INNER_DUTY', 'SIDE_SENSOR_TO_AXLE_CM', 'FOLLOW_SPEED_CM_PER_S', 'AXLE_ALIGN_MS', 'PIVOT_DUTY', 'PIVOT_STOP_MS', 'PIVOT_MIN_MS', 'PIVOT_CONFIRMATIONS', 'TURN_FRONT_PAIR_CONFIRMATIONS', 'PIVOT_PAIR_WINDOW_MS', 'PIVOT_DARK_MS', 'PIVOT_TIMEOUT_MS', 'REVERSE_DUTY', 'REVERSE_TIMEOUT_MS', 'DROPOFF_FORWARD_MS', 'DROPOFF_RELEASE_MS', 'DROPOFF_EXIT_PAUSE_MS', 'PICKUP_SPUR_MIN_MS', 'LOADING_REVERSE_MS', 'MAIN_LINE_PAIR_WINDOW_MS', 'TURN_180_LINE', 'TURN_180_MERGE_MS', 'TURN_180_LATE_MS', 'TURN_180_TIMEOUT_MS', 'pickup_branches', 'dropoff_branches', '_DualSideMarker', '_Pivot', '_PivotPlus', '_Turnaround', '_BayExit', '_STAGE_MESSAGES', 'GRIPPER_GPIO', 'GRIPPER_PWM_HZ', 'GRIPPER_MIN_US', 'GRIPPER_MAX_US', 'GRIPPER_SPAN_DEG', 'GRIPPER_WAIT_MS', 'PICKUP_CLOSE_WAIT_MS', 'GRIPPER_OPEN_DEG', 'GRIPPER_CLOSED_DEG', 'TILT_GPIO', 'TILT_DOWN_DEG', 'TILT_CARRY_DEG', 'TILT_STEP_MS', 'PICKUP_END_FORWARD_MS', '_valid_gripper_angles', 'ServoGripper', '_tilt', '_ForwardThen', '_GripThenMove', 'time', 'SystemClock', 'DirectionPwmMotor', 'DifferentialDrive', 'DRIVE_MOTORS', 'DRIVE_PWM_HZ', 'read_drive_pattern', 'build_drive', 'open_gripper_before_route', 'BAY_LINK_REVERSE_MS', 'BAY_LINK_REVERSE_DUTY', 'BAY_LINK_FORWARD_MIN_MS', 'BAY_LINK_FORWARD_TIMEOUT_MS', 'BAY_LINK_REVERSE_CONFIRM_TIMEOUT_MS', 'BAY_LINK_REQUIRE_REVERSE_PAIR', 'BAY_LINK_REQUIRE_DARK_ADVANCE', 'BAY_LINK_REQUIRE_CLEAR_EXIT', 'BAY_LINK_CONFIRMATIONS', '_BayLinkPivot', '_BayLink', 'FIRST_COMPETITION_REVISION', 'HOME_RESET_REVERSE_DUTY', 'HOME_RESET_TIMEOUT_MS', 'HOME_RESET_CONFIRMATIONS', 'HOME_RESET_AXLE_MS', '_HomeReset'):
+for _bundle_name in ('SENSOR_GPIOS', 'POWERED_LEFT_FORWARD_SIGN', 'FORWARD_DUTY_BOOST', 'STRAIGHT_REVERSE_DUTY', 'PHYSICAL_PIVOT_DUTY', 'POWERED_ROUTE_REVISION', 'LOADING_BAY', 'DROPOFF_BAY', 'FOLLOW_DUTY', 'RIGHT_FOLLOW_DUTY', 'MAIN_FOLLOW_DUTY', 'MAIN_LINE_STAGES', 'ONE_SIDE_STEER', 'BAY_ONE_SIDE_STEER', 'BAY_PIVOT_EXTRA_MS', 'STEER_RAMP', 'STEER_STEP', 'POLL_MS', 'START_SIDE_IGNORE_MS', 'SIDE_CONFIRMATIONS', 'MARKER_CONFIRMATIONS', 'LINE_LOST_LIMIT_MS', 'RECOVER_INNER_DUTY', 'SIDE_SENSOR_TO_AXLE_CM', 'FOLLOW_SPEED_CM_PER_S', 'AXLE_ALIGN_MS', 'PIVOT_DUTY', 'PIVOT_STOP_MS', 'PIVOT_MIN_MS', 'PIVOT_CONFIRMATIONS', 'TURN_FRONT_PAIR_CONFIRMATIONS', 'PIVOT_PAIR_WINDOW_MS', 'PIVOT_DARK_MS', 'PIVOT_TIMEOUT_MS', 'REVERSE_DUTY', 'REVERSE_TIMEOUT_MS', 'DROPOFF_FORWARD_MS', 'DROPOFF_RELEASE_MS', 'DROPOFF_EXIT_PAUSE_MS', 'PICKUP_SPUR_MIN_MS', 'LOADING_REVERSE_MS', 'MAIN_LINE_PAIR_WINDOW_MS', 'TURN_180_LINE', 'TURN_180_MERGE_MS', 'TURN_180_LATE_MS', 'TURN_180_TIMEOUT_MS', 'pickup_branches', 'dropoff_branches', '_DualSideMarker', '_Pivot', '_PivotPlus', '_Turnaround', '_BayExit', '_STAGE_MESSAGES', 'GRIPPER_GPIO', 'GRIPPER_PWM_HZ', 'GRIPPER_MIN_US', 'GRIPPER_MAX_US', 'GRIPPER_SPAN_DEG', 'GRIPPER_WAIT_MS', 'PICKUP_CLOSE_WAIT_MS', 'GRIPPER_OPEN_DEG', 'GRIPPER_CLOSED_DEG', 'TILT_GPIO', 'TILT_DOWN_DEG', 'TILT_CARRY_DEG', 'TILT_STEP_MS', 'PICKUP_END_FORWARD_MS', '_valid_gripper_angles', 'ServoGripper', '_tilt', '_ForwardThen', '_GripThenMove', 'time', 'SystemClock', 'DirectionPwmMotor', 'write_reverse_duties', 'DifferentialDrive', 'DRIVE_MOTORS', 'DRIVE_PWM_HZ', 'read_drive_pattern', 'build_drive', 'open_gripper_before_route', 'BAY_LINK_REVERSE_MS', 'BAY_LINK_REVERSE_DUTY', 'BAY_LINK_FORWARD_MIN_MS', 'BAY_LINK_FORWARD_TIMEOUT_MS', 'BAY_LINK_REVERSE_CONFIRM_TIMEOUT_MS', 'BAY_LINK_REQUIRE_REVERSE_PAIR', 'BAY_LINK_REQUIRE_DARK_ADVANCE', 'BAY_LINK_REQUIRE_CLEAR_EXIT', 'BAY_LINK_CONFIRMATIONS', '_BayLinkPivot', '_BayLink', 'FIRST_COMPETITION_REVISION', 'HOME_RESET_REVERSE_DUTY', 'HOME_RESET_TIMEOUT_MS', 'HOME_RESET_CONFIRMATIONS', 'HOME_RESET_AXLE_MS', '_HomeReset'):
     if _bundle_name in globals():
         setattr(core, _bundle_name, globals()[_bundle_name])
 
@@ -957,14 +970,18 @@ class _PickupDrive:
         self.last = (left, right)
         self.drive.write(left, right)
 
+    def write_reverse_duties(self, left, right):
+        self.last = (left, right)
+        core.write_reverse_duties(self.drive, left, right)
+
     def stop(self):
         self.last = (0, 0)
         self.drive.stop()
 
 class _PickupReturnPivot:
-    """Count the configured front-pair HIGH contacts; ignore side inputs."""
+    """Use front sensors only to align the loaded return turn."""
 
-    def __init__(self, now, target_contacts=AL_PICKUP_TURN_CONTACTS):
+    def __init__(self, now, target_contacts=AL_PICKUP_TURN_CONTACTS, first_front=False):
         if type(target_contacts) is not int or target_contacts < 1:
             raise ValueError("Pickup turn contacts must be a positive integer")
         self.target_contacts = target_contacts
@@ -972,7 +989,8 @@ class _PickupReturnPivot:
         self.contacts = 0
         self.samples = 0
         self.dark_since = None
-        self.armed = target_contacts > 1
+        self.first_front = first_front
+        self.armed = target_contacts > 1 and not first_front
         self.label = "TURN 180 FRONT ONLY"
 
     def step(self, drive, clock, now, pattern, output):
@@ -982,6 +1000,16 @@ class _PickupReturnPivot:
             return None
         if elapsed >= core.PIVOT_STOP_MS + core.TURN_180_TIMEOUT_MS:
             return "Pickup front-only turn timed out before %d confirmed front contacts; stopped" % self.target_contacts
+        if self.first_front:
+            # B1L has no intervening line. A single dark reading clears the starting line.
+            if not (pattern[0] or pattern[1]):
+                self.armed = True
+            elif self.armed:
+                self.contacts = 1
+                output("B1L loaded turn: first front sensor on line, driving forward")
+                return "DONE"
+            drive.write(-core.PIVOT_DUTY, core.PIVOT_DUTY)
+            return None
         front_pair = pattern[:2] == (1, 1)
         if front_pair:
             self.dark_since = None
@@ -1012,28 +1040,29 @@ class _PickupReturnPivot:
 class _PickupTurnaround(core._Turnaround):
     """Reverse for the configured powered duration before the loaded front-only turn."""
 
-    def __init__(self, now, target_contacts=AL_PICKUP_TURN_CONTACTS, reverse_ms=PICKUP_REVERSE_MS):
+    def __init__(self, now, target_contacts=AL_PICKUP_TURN_CONTACTS, reverse_ms=PICKUP_REVERSE_MS, first_front=False):
         if type(target_contacts) is not int or target_contacts < 1:
             raise ValueError("Pickup turn contacts must be a positive integer")
         core._Turnaround.__init__(self, now, reverse_ms=reverse_ms, pause_ms=0)
         self.target_contacts = target_contacts
+        self.first_front = first_front
 
     def step(self, drive, clock, now, pattern, output):
         turning = self.pivot is not None
         result = core._Turnaround.step(self, drive, clock, now, pattern, output)
         if not turning and self.pivot is not None:
-            self.pivot = _PickupReturnPivot(now, self.target_contacts)
+            self.pivot = _PickupReturnPivot(now, self.target_contacts, self.first_front)
             self.label = self.pivot.label
             output("Pickup return: %d front HIGH contacts separated by LOW; ignore sides" % self.target_contacts)
         return result
 
 class _DropoffExit:
-    """Reverse straight, then pivot on either side marker."""
+    """Reverse straight to a fresh marker on either side."""
 
     def __init__(self, side, now):
         self.side = side
         self.started = now
-        self.samples = 0
+        self.marker = None
         self.pivot = None
         self.label = "REVERSE"
 
@@ -1041,9 +1070,13 @@ class _DropoffExit:
         if self.pivot is not None:
             return self.pivot.step(drive, clock, now, pattern, output)
         if clock.diff_ms(now, self.started) >= core.REVERSE_TIMEOUT_MS:
-            return "Dropoff reverse timed out before a side sensor lit; stopped"
-        self.samples = self.samples + 1 if any(pattern[2:]) else 0
-        if self.samples < core.MARKER_CONFIRMATIONS:
+            return "Dropoff reverse timed out before a fresh side marker; stopped"
+        side_lit = bool(pattern[2] or pattern[3])
+        if self.marker is None:
+            self.marker = core._DualSideMarker()
+            # A marker under the stopped robot must clear before it can count again.
+            self.marker.armed = not side_lit
+        if not self.marker.observe(side_lit):
             drive.write(-core.REVERSE_DUTY, -core.REVERSE_DUTY)
             return None
         self.pivot = core._Pivot(self.side, now, axle_ms=0)
@@ -1057,6 +1090,9 @@ class _MirrorDrive:
 
     def write(self, left, right):
         self.drive.write(right, left)
+
+    def write_reverse_duties(self, left, right):
+        core.write_reverse_duties(self.drive, right, left)
 
     def stop(self):
         self.drive.stop()
@@ -1131,6 +1167,8 @@ class _StartDeparture:
 class _BranchCounter:
     """Count a stable side-high once, rearming only on stable side clearance."""
 
+    high_confirmations = core.SIDE_CONFIRMATIONS
+
     def __init__(self):
         self.count = 0
         self.clear_samples = 0
@@ -1151,7 +1189,7 @@ class _BranchCounter:
         else:
             self.clear_samples = 0
             self.high_samples = self.high_samples + 1 if self.armed and seen else 0
-            if self.high_samples >= core.SIDE_CONFIRMATIONS:
+            if self.high_samples >= self.high_confirmations:
                 self.count += 1
                 self.armed = False
                 self.high_samples = 0
@@ -1167,10 +1205,11 @@ class CompetitionController:
     """
 
     slots = SLOTS
+    spur_min_ms_by_bay = {}
     pickup_turn_contacts = AL_PICKUP_TURN_CONTACTS
 
     def _loaded_turn_contacts(self):
-        return 1 if self.slots[self.bay - 1] == "A1L" else self.pickup_turn_contacts
+        return 1 if self.slots[self.bay - 1] in ("A1L", "B1L") else self.pickup_turn_contacts
 
     def __init__(self, drive, clock, gripper, output=print,
                  test_pickup_bay=TEST_PICKUP_BAY, detector=None):
@@ -1294,7 +1333,7 @@ class CompetitionController:
                 self.spur_visible_ms += self.clock.diff_ms(now, self.spur_visible_at)
             self.spur_visible_at = now
             self.spur_pair_seen = self.spur_pair_seen or bool(fl and fr)
-            self.spur_end_armed = self.spur_pair_seen and self.spur_visible_ms >= core.PICKUP_SPUR_MIN_MS
+            self.spur_end_armed = self.spur_pair_seen and self.spur_visible_ms >= self.spur_min_ms
             self.end_samples = 0
             return None
         self.spur_visible_at = None
@@ -1350,6 +1389,7 @@ class CompetitionController:
         return None
 
     def _reset_spur_evidence(self):
+        self.spur_min_ms = self.spur_min_ms_by_bay.get(self.bay, core.PICKUP_SPUR_MIN_MS)
         self.spur_end_armed = False
         self.spur_pair_seen = False
         self.spur_visible_ms = 0
@@ -1572,6 +1612,10 @@ class BothSidesGate:
 
 AU1_LOCK_MS = 5000
 
+BOX_EDGE_IGNORE_AFTER_ROW_MS = 3000
+
+LOADING_4_BACKOFF_MS = 300
+
 UPPER_PICKUP_REVERSE_MS = 1000
 
 AU_EXIT_FORWARD_MS = 600
@@ -1605,6 +1649,8 @@ class _UpperAExit:
 class RouteController(lower.CompetitionController):
     """Profile-specific route using the original pivot, reverse and servo actions."""
 
+    loading_branches_after_gap = {}
+
     def __init__(self, profile, drive, clock, gripper, output=print,
                  test_pickup_bay=6, detector=None):
         rack, level, destination = profile["rack"], profile["level"], profile["destination"]
@@ -1615,6 +1661,9 @@ class RouteController(lower.CompetitionController):
         if not 0 < profile["ramp_duty"] <= 1 - core.ONE_SIDE_STEER:
             raise ValueError("Ramp duty must leave room for the original steering correction")
         self.profile = dict(profile)
+        self.waiting_for_loading_gap = False
+        self.loading_backoff_started = None
+        self.box_edge_after_count = False
         self.pickup_turn_contacts = self.profile.get("pickup_turn_contacts", lower.AL_PICKUP_TURN_CONTACTS)
         if type(self.pickup_turn_contacts) is not int or self.pickup_turn_contacts < 1:
             raise ValueError("Pickup turn contacts must be a positive integer")
@@ -1623,6 +1672,7 @@ class RouteController(lower.CompetitionController):
         self.slots = field_map.rack_slots(rack, level)
         self.destination = destination
         self.outer_aisle = "LEFT_LOWER" if rack == "A" else "RIGHT_LOWER"
+        self.first_bay_branches = 1 if self.upper else field_map.first_branch(self.outer_aisle, self.slots[0])
         # Facing north: upper A is left, upper B right; lower racks are inward.
         self.spur_side = ("LEFT" if rack == "A" else "RIGHT") if self.upper else (
             "RIGHT" if rack == "A" else "LEFT")
@@ -1639,16 +1689,30 @@ class RouteController(lower.CompetitionController):
         lower.CompetitionController._reset(self, now)
         self.branch = BranchCounter(self.upper and self.stage in (
             "COUNT_FIRST", "COUNT_NEXT", "COUNT_DOWN_ROWS"))
+        if self.stage == "COUNT_LOADING":
+            # For gap-based routes the clear aisle itself arms the first branch.
+            self.branch.armed = self.destination in self.loading_branches_after_gap
+            self.branch.high_confirmations = self.profile.get("unload_branch_confirmations", core.SIDE_CONFIRMATIONS)
         self.crossing = BothSidesGate()
 
     def _stage(self, stage, now):
+        self.box_edge_after_count = self.stage == "COUNT_DOWN_ROWS" and stage in ("TO_BOX_EDGE", "TO_RAMP_BASE")
         self.stage = stage
         self._reset(now)
         self.output("STAGE %s | %s | %s" % (stage, self.slots[self.bay - 1], self.destination))
 
+    def _leg_timed_out(self, pattern, now):
+        return self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]
+
+    def _resume_forward(self, pattern, now):
+        self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
+
     def _pivot(self, physical_side, now, bay=False):
         action = core._Pivot(physical_side, now)
         return core._PivotPlus(action, core.BAY_PIVOT_EXTRA_MS) if bay else action
+
+    def _dropoff_departure(self):
+        return ("RIGHT" if self.rack == "A" else "LEFT"), "TO_HOME_CORNER"
 
     def _reflect(self, action, mirrored):
         return lower._MirroredAction(action) if mirrored else action
@@ -1676,11 +1740,11 @@ class RouteController(lower.CompetitionController):
                         ("none" if self.test_pickup_bay is None else self.slots[self.test_pickup_bay - 1]))
         return None
 
-    def start_from_ramp(self, pattern):
+    def start_from_ramp(self, pattern, *, heading_confirmed=False):
         """Start an upper rack (A, or B mirrored) from the heading confirmed by the home pivot."""
         if self.stage != "READY":
             raise ValueError("Create a new controller for a deliberate new run")
-        if not self.upper or not any(pattern[:2]) or self.gripper is None:
+        if not self.upper or not (heading_confirmed or any(pattern[:2])) or self.gripper is None:
             return self.stop("%s needs a confirmed ramp heading and gripper; stopped" %
                              self.profile["name"])
         now = self.clock.now_ms()
@@ -1688,7 +1752,19 @@ class RouteController(lower.CompetitionController):
         self.output("Ramp heading confirmed: follow for 5 seconds before accepting the first fresh AU1 row")
         return self._follow(pattern, now)
 
+    def _track_loading_gap(self, pattern, now):
+        if (self.loading_clear_since is not None
+                and self.clock.diff_ms(now, self.loading_clear_since) >= self.loading_gap_ms):
+            self.waiting_for_loading_gap = False
+            self.output("B lower rack cleared: next RIGHT branch is Loading 4")
+        elif pattern[2] or pattern[3]:
+            self.loading_clear_since = None
+        elif self.loading_clear_since is None:
+            self.loading_clear_since = now
+
     def _loading_branch_count(self):
+        if self.destination in self.loading_branches_after_gap:
+            return self.loading_branches_after_gap[self.destination]
         base = field_map.return_branches(self.outer_aisle, self.slots[self.bay - 1], self.destination)
         adjustment = self.profile.get("unload_branch_adjustment", 0)
         if type(adjustment) is not int or base + adjustment < 0:
@@ -1711,7 +1787,8 @@ class RouteController(lower.CompetitionController):
         if take:
             self.pickup_commanded = True
             reverse_ms = UPPER_PICKUP_REVERSE_MS if self.upper else lower.PICKUP_REVERSE_MS
-            factory = lambda started: lower._PickupTurnaround(started, self._loaded_turn_contacts(), reverse_ms)
+            factory = lambda started: lower._PickupTurnaround(
+                started, self._loaded_turn_contacts(), reverse_ms, first_front=(name == "B1L"))
             au_exit = self.profile["rack"] == "A" and self.upper
             action = core._GripThenMove(self.gripper, "CLOSE", _UpperAExit if au_exit else factory, now)
             if self.bay != 6 and core.PICKUP_END_FORWARD_MS > 0:
@@ -1794,6 +1871,8 @@ class RouteController(lower.CompetitionController):
         if self.stage == "READY":
             return self.stop("Explicit start required; stopped")
         now = self.clock.now_ms()
+        if self.waiting_for_loading_gap:
+            self._track_loading_gap(pattern, now)
         if self.action is not None:
             result = self.action.step(self.drive, self.clock, now, pattern, self.output)
             if result == "DONE":
@@ -1803,20 +1882,20 @@ class RouteController(lower.CompetitionController):
                     self.next_bay = None
                 au_exit_done = (self.stage == "SPUR_IN" and self.next_stage in
                                 ("TO_BOX_EDGE", "COUNT_DOWN_ROWS") and self.pickup_commanded)
+                if self.stage == "LOADING_FORWARD":
+                    self.dropoff_commanded = self.pickup_commanded
                 self._stage(self.next_stage, now)
                 if self.stage == "DEPART":
                     self.departure_started = now
                 if au_exit_done or (self.stage == "SPUR_EXIT" and self.pickup_commanded):
                     core._tilt(self.gripper, "tilt_carry")
-                if self.stage == "TO_HOME_CORNER":
-                    self.dropoff_commanded = self.pickup_commanded
-                self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
+                self._resume_forward(pattern, now)
                 if self.stage == "SPUR_IN":
                     self.stage_started = self.clock.now_ms()
             elif result is not None:
                 return self.stop(result)
             return None
-        if self.clock.diff_ms(now, self.stage_started) >= self.profile["leg_timeout_ms"]:
+        if self._leg_timed_out(pattern, now):
             return self.stop(self.stage + " stage timed out; stopped")
         fl, fr, left, right = pattern
         if self.stage == "AU1_LOCK":
@@ -1837,6 +1916,11 @@ class RouteController(lower.CompetitionController):
                 self.crossing.armed = True
                 self.branch.armed = True
         elif self.stage in ("BOX_EXIT_CROSS", "TO_BOX_EDGE", "TO_RAMP_BASE"):
+            if self.box_edge_after_count and self.clock.diff_ms(now, self.stage_started) < BOX_EDGE_IGNORE_AFTER_ROW_MS:
+                if left or right:
+                    self.crossing.armed = False  # A line starting inside the window has to clear.
+                self.crossing.observe(pattern)  # Stable clearance can arm the next fresh crossing.
+                return self._follow(pattern, now)
             crossed = (self._observe_start_sides(pattern) if self.stage == "BOX_EXIT_CROSS"
                        else self.crossing.observe(pattern))
             if crossed:
@@ -1874,12 +1958,13 @@ class RouteController(lower.CompetitionController):
                             "COUNT_OUTER_LOADING"):
             if self.stage in ("COUNT_FIRST", "COUNT_NEXT"):
                 side = self.spur_side
-                target = (1 if self.upper else field_map.first_branch(self.outer_aisle, self.slots[0]))
-                target = 1 if self.stage == "COUNT_NEXT" else target
+                target = self.first_bay_branches if self.stage == "COUNT_FIRST" else 1
                 next_stage = "SPUR_IN"
             elif self.stage == "COUNT_DOWN_ROWS":
                 side, target, next_stage = opposite(self.spur_side), self.bay - 1, "TO_BOX_EDGE"
             elif self.stage == "COUNT_LOADING":
+                if self.waiting_for_loading_gap:
+                    return self._follow(pattern, now)
                 side = self.unload_side
                 target = self._loading_branch_target()
                 next_stage = "LOADING_FORWARD"
@@ -1891,7 +1976,7 @@ class RouteController(lower.CompetitionController):
                 self.output("%s branch %d/%d | %s" % (side, self.branch.count, target, self.stage))
                 if self.branch.count == target:
                     if next_stage == "TO_BOX_EDGE":
-                        self.output("Upper row 1 passed: next fresh crossing is the box edge")
+                        self.output("Upper row 1 passed: ignore box crossings for %d ms" % BOX_EDGE_IGNORE_AFTER_ROW_MS)
                         self._stage("TO_BOX_EDGE", now)
                     else:
                         name = self.slots[self.bay - 1] if next_stage == "SPUR_IN" else self.destination
@@ -1909,6 +1994,9 @@ class RouteController(lower.CompetitionController):
                 if self.pickup_commanded or self.bay == 6:
                     side = opposite(self.spur_side)
                     next_stage = ("COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE") if self.upper else "COUNT_LOADING"
+                    if self.destination in self.loading_branches_after_gap:
+                        self.loading_clear_since = None
+                        self.waiting_for_loading_gap = True
                     self.output("%s exit: %s towards %s" % (self.slots[self.bay - 1], side, self.destination))
                 else:
                     side, next_stage = self.spur_side, "COUNT_NEXT"
@@ -1919,13 +2007,19 @@ class RouteController(lower.CompetitionController):
         elif self.stage == "LOADING_FORWARD":
             if self.clock.diff_ms(now, self.stage_started) < core.DROPOFF_FORWARD_MS:
                 self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
-            else:
-                # The unloading spurs face opposite ways on the two aisles.
-                side = "RIGHT" if self.rack == "A" else "LEFT"
-                factory = lambda started: lower._DropoffExit(side, started)
-                action = (core._GripThenMove(self.gripper, "OPEN", factory, now)
-                          if self.pickup_commanded else factory(now))
-                self._begin(action, "TO_HOME_CORNER")
+                return None
+            if self.destination == "Loading 4" and self.pickup_commanded:
+                if self.loading_backoff_started is None:
+                    self.loading_backoff_started = now
+                    self.output("Loading 4: backing up for %d ms before release" % LOADING_4_BACKOFF_MS)
+                if self.clock.diff_ms(now, self.loading_backoff_started) < LOADING_4_BACKOFF_MS:
+                    self.drive.write(-core.REVERSE_DUTY, -core.REVERSE_DUTY)
+                    return None
+            side, next_stage = self._dropoff_departure()
+            factory = lambda started: lower._DropoffExit(side, started)
+            action = (core._GripThenMove(self.gripper, "OPEN", factory, now)
+                      if self.pickup_commanded else factory(now))
+            self._begin(action, next_stage)
             return None
         elif self.stage == "TO_FINISH":
             if not self.finish_seen:
@@ -1939,7 +2033,7 @@ class RouteController(lower.CompetitionController):
                 self.finish_samples = 0
         return self._follow(pattern, now)
 common = _BundleNamespace()
-for _bundle_name in ('core', 'COMMON_REVISION', 'opposite', 'BranchCounter', 'BothSidesGate', 'AU1_LOCK_MS', 'UPPER_PICKUP_REVERSE_MS', 'AU_EXIT_FORWARD_MS', '_UpperAExit', 'RouteController'):
+for _bundle_name in ('core', 'COMMON_REVISION', 'opposite', 'BranchCounter', 'BothSidesGate', 'AU1_LOCK_MS', 'BOX_EDGE_IGNORE_AFTER_ROW_MS', 'LOADING_4_BACKOFF_MS', 'UPPER_PICKUP_REVERSE_MS', 'AU_EXIT_FORWARD_MS', '_UpperAExit', 'RouteController'):
     if _bundle_name in globals():
         setattr(common, _bundle_name, globals()[_bundle_name])
 

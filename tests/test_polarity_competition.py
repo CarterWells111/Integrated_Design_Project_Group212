@@ -67,25 +67,50 @@ def begin(rig):
     rig.pivot_to("COUNT_FIRST")
 
 
-def loading_and_home(rig):
-    """RouteRig.loading_and_home without its B-lower-specific wheel check."""
+def reach_dropoff_pivot(rig):
+    """Replay the approach, release and reverse up to the exit turn."""
     c = rig.controller
     if c.upper:
         rig.descend()
     if c.stage == "COUNT_OUTER_LOADING":
         target, side = field_map.first_branch(c.outer_aisle, c.destination), c.outer_inward
     else:
+        rig.clear_b_lower_rack()
         target, side = c._loading_branch_target(), route_common.opposite(c.spur_side)
     for unused in range(target):
         rig.row(side)
     rig.pivot_to("LOADING_FORWARD")
     rig.until(lambda: c.action is not None)
     rig.until(lambda: "REVERSE" in c.action.label)
+    rig.feed("1100")  # Start reversing with both side sensors clear.
     rig.feed("0011", core.MARKER_CONFIRMATIONS)
+
+
+def reach_finish_leg(rig):
+    c = rig.controller
+    reach_dropoff_pivot(rig)
     rig.pivot_to("TO_HOME_CORNER")
     rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
     rig.feed("0010" if c.rack == "A" else "0001", core.SIDE_CONFIRMATIONS)
     rig.pivot_to("TO_FINISH")
+
+
+def loading_and_home(rig):
+    c = rig.controller
+    if isinstance(rig, PolarityMissionRig) and rig.mission.round_index == 0 and c.delivery_side == "B":
+        reach_dropoff_pivot(rig)
+        rig.pivot_to("COUNT_FIRST")
+        return None
+    reach_finish_leg(rig)
+    if isinstance(rig, PolarityMissionRig) and rig.mission.round_index == 0 and c.rack == "A":
+        # From this left turn the full mission passes the box into the B aisle.
+        for _ in range(3):
+            rig.row("LEFT")
+        rig.feed("1100", core.SIDE_CONFIRMATIONS)
+        rig.until(lambda: rig.diff_ms(rig.now, c.departure_started) >= core.START_SIDE_IGNORE_MS)
+        rig.feed("0010", core.SIDE_CONFIRMATIONS)
+        rig.pivot_to("COUNT_FIRST")
+        return None
     rig.feed("1100", core.MARKER_CONFIRMATIONS)
     rig.feed("1111", core.MARKER_CONFIRMATIONS)
     return rig.feed("1110" if c.rack == "A" else "1101", core.MARKER_CONFIRMATIONS)
@@ -227,6 +252,62 @@ class TrafficLightTests(unittest.TestCase):
         self.assertEqual(mission.state, "RUN_ROUND")  # Round 1 is A lower.
 
 
+class GreenDepartureTests(unittest.TestCase):
+    def start_upper_to_green(self, round_index, release_pattern):
+        rig = RouteRig(pc.a_upper_test)
+        light = GreenLight(False)
+        mission = pc.PolarityMission(rig, rig, rig, rig.messages.append, hall=BayHall(rig, 1, "N"),
+                                     light=light, leds=FakeLeds())
+        mission.round_index = round_index
+        mission._begin_round((1, 1, 0, 0), from_ramp=True)
+        self.assertEqual(mission.state, "WAIT_GREEN")
+        self.assertEqual(rig.command, (0, 0))
+        light.green = True
+        self.assertIsNone(mission.step(release_pattern))
+        return rig, mission
+
+    def test_lost_line_drives_both_forward_and_either_front_restores_tracking(self):
+        for index in pc.UPPER_ROUND_INDEXES:
+            for front in ((1, 0, 0, 0), (0, 1, 0, 0)):
+                with self.subTest(index=index, front=front):
+                    rig, mission = self.start_upper_to_green(index, (0, 0, 0, 0))
+                    search = (core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY + 0.10)
+                    self.assertEqual(rig.command, search)
+                    mission.step(front)
+                    self.assertNotEqual(rig.command, search)
+                    self.assertIsNone(mission.current.green_loss_started)
+                    rig.now += 800  # B vehicle log: another dropout after leaving green.
+                    mission.step((0, 0, 1, 1))
+                    rig.now += 2990
+                    mission.step((0, 0, 0, 0))
+                    self.assertEqual(rig.command, search)
+                    mission.step(front)
+                    self.assertIsNone(mission.current.green_loss_started)
+
+    def test_loss_spanning_ramp_stage_change_still_times_out_and_stops(self):
+        rig, mission = self.start_upper_to_green(3, (1, 1, 0, 0))
+        rig.now += route_common.AU1_LOCK_MS - core.POLL_MS
+        mission.step((0, 0, 0, 0))
+        rig.now += core.POLL_MS
+        mission.step((0, 0, 0, 0))
+        self.assertEqual(mission.current.stage, "COUNT_FIRST")
+        rig.now += core.LINE_LOST_LIMIT_MS - core.POLL_MS
+        self.assertIn("front line not recovered", mission.step((0, 0, 0, 0)))
+        self.assertEqual(rig.command, (0, 0))
+
+    def test_b_normal_forward_trim_and_directional_steering(self):
+        rig = polarity_rig(3, 1, "S")
+        c = rig.controller
+        for stage in ("AU1_LOCK", "COUNT_FIRST", "COUNT_DOWN_ROWS", "TO_HOME_CORNER"):
+            c._stage(stage, rig.now)
+            c._follow((1, 1, 0, 0), rig.now)
+            self.assertAlmostEqual(rig.command[0] - rig.command[1], pc.A_LOWER_BAY_RIGHT_BIAS)
+            self.assertLessEqual(max(rig.command), 1)
+            for _ in range(8):
+                c._follow((1, 0, 0, 0), rig.now)
+            self.assertLess(rig.command[0], rig.command[1])
+
+
 class ALowerBiasTests(unittest.TestCase):
     def test_a_lower_bay_entry_runs_left_wheel_faster(self):
         for index, bias in ((0, pc.A_LOWER_BAY_RIGHT_BIAS), (2, 0)):  # B lower: no bias (original).
@@ -244,10 +325,8 @@ class ALowerBiasTests(unittest.TestCase):
 
 
 class ALowerBayLinkTests(unittest.TestCase):
-    def test_a_lower_bay_link_advances_100_ms_longer(self):
-        for index, extra in ((0, pc.A_LOWER_BAY_LINK_EXTRA_MS),
-                             (2, 0),  # B lower keeps its original link advance.
-                             (1, 0)):
+    def test_a_lower_and_b_upper_share_the_longer_bay_link_advance(self):
+        for index, extra in ((0, 100), (1, 0), (2, 0), (3, 100)):
             rig = polarity_rig(index, 6, "N")
             action = rig.controller._bay_link("LEFT", rig.now)
             link = getattr(action, "link", action)
@@ -255,16 +334,111 @@ class ALowerBayLinkTests(unittest.TestCase):
             self.assertEqual(link.forward_ms, base + extra)
 
 
-class AUpperExitTests(unittest.TestCase):
-    def test_a_upper_pickup_exit_turns_extra_after_finding_centre_line(self):
-        for index, wrapped in ((1, True), (3, False)):
-            rig = polarity_rig(index, 1, "N")
+class LoadedUpperReverseTests(unittest.TestCase):
+    def test_motor_output_during_reverse_and_each_side_stop(self):
+        motor = types.SimpleNamespace(write=lambda value: None)
+        for index, right_duty in ((1, 0.61), (3, 0.71)):
+            for bits, one_wheel in (("0010", (0, -round(right_duty - 0.01, 2))),
+                                    ("0001", (-0.60, 0))):
+                with self.subTest(index=index, first_side=bits):
+                    rig = polarity_rig(index, 1, "N")
+                    begin(rig)
+                    rig.row(rig.controller.spur_side)
+                    rig.pivot_to("SPUR_IN")
+                    rig.line_end()
+                    rig.until(lambda: "AU REVERSE" in rig.controller.action.label)
+                    drive = core.DifferentialDrive(motor, motor, 1, 1)
+                    rig.controller.reverse_drive.drive = pc._RecordingDrive(drive)
+                    rig.feed("0000")
+                    self.assertEqual(drive.wheel_duties, (-0.61, -right_duty))
+                    rig.feed(bits, core.MARKER_CONFIRMATIONS)
+                    self.assertEqual(drive.wheel_duties, one_wheel)
+                    rig.feed("0011", core.MARKER_CONFIRMATIONS)
+                    self.assertEqual(drive.wheel_duties, (0, 0))
+
+
+class LoadedUpperTimedTurnTests(unittest.TestCase):
+    def spinning(self, index):
+        rig = polarity_rig(index, 1, "N")
+        begin(rig)
+        rig.row(rig.controller.spur_side)
+        rig.pivot_to("SPUR_IN")
+        rig.line_end()
+        rig.until(lambda: "AU REVERSE" in rig.controller.action.label)
+        rig.feed("1111", core.MARKER_CONFIRMATIONS)
+        rig.until(lambda: rig.command[0] * rig.command[1] < 0)
+        self.assertEqual(rig.command[0] < 0, index == 1)
+        return rig
+
+    def test_loaded_turn_drives_forward_at_1650_for_any_front_pattern(self):
+        for index in (1, 3):
+            for pattern in ("0000", "1010", "0101", "1111"):
+                with self.subTest(index=index, pattern=pattern):
+                    rig = self.spinning(index)
+                    spin = rig.command
+                    rig.feed(pattern, 164)
+                    self.assertEqual(rig.command, spin)
+                    rig.feed(pattern)
+                    self.assertIsNone(rig.controller.action)
+                    self.assertEqual(rig.controller.stage, rig.box_edge_stage())
+                    self.assertGreater(min(rig.command), 0)
+
+    def test_b_upper_loaded_exit_searches_continuously_until_over_30_seconds(self):
+        rig = self.spinning(3)
+        rig.feed("0000", 165)
+        self.assertIsNone(rig.controller.action)
+        self.assertEqual(rig.command, (core.FOLLOW_DUTY + 0.05, core.RIGHT_FOLLOW_DUTY))
+        start = len(rig.commands) - 1
+        rig.feed("0011", 3000)  # Side lights alone cannot stop or steer the search.
+        self.assertIsNone(rig.controller.terminal)
+        self.assertTrue(all(cmd[1:] == rig.command for cmd in rig.commands[start:]))
+        self.assertIsNotNone(rig.feed("0000"))
+        self.assertEqual(rig.command, (0, 0))
+
+    def test_b_upper_loaded_exit_resumes_on_either_front_and_restarts_loss_timer(self):
+        for front in ("1000", "0100"):
+            with self.subTest(front=front):
+                rig = self.spinning(3)
+                rig.feed("1100", 165)  # Loss can also begin after the first forward command.
+                rig.feed("0000", 2100)
+                search = rig.command
+                rig.feed(front)
+                self.assertNotEqual(rig.command, search)
+                rig.feed("0000", 1400)
+                self.assertEqual(rig.command, search)
+                self.assertIsNone(rig.controller.terminal)
+                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                rig.feed("1111")
+                self.assertEqual(rig.controller.stage, "BOX_RETURN_CLEAR")
+                self.assertFalse(rig.controller.b_upper_exit_departure)
+
+    def test_loaded_exit_search_at_later_bay_ends_on_first_return_row(self):
+        for index in (1, 3):
+            rig = polarity_rig(index, 4, "N")
             c = rig.controller
-            c.stage, c.pickup_commanded = "SPUR_IN", True
-            c._begin(types.SimpleNamespace(label="AU REVERSE TO MAIN LINE"), "COUNT_DOWN_ROWS")
-            self.assertEqual(isinstance(c.action, pc._ExtraTurn), wrapped)
-            if wrapped:
-                self.assertEqual(c.action.extra_ms, pc.AU_EXIT_EXTRA_MS)
+            c._stage("SPUR_IN", rig.now)
+            c.pickup_commanded = True
+            c.bay = 4
+            c._stage("COUNT_DOWN_ROWS", rig.now)
+            rig.feed("0000")
+            self.assertEqual(c.b_upper_exit_departure, index == 3)
+            if index == 3:
+                self.assertEqual(rig.command, (core.FOLLOW_DUTY + 0.05, core.RIGHT_FOLLOW_DUTY))
+                rig.row("LEFT")
+                rig.feed("1100")
+                self.assertEqual(c.branch.count, 1)
+                self.assertFalse(c.b_upper_exit_departure)
+
+    def test_first_poll_after_deadline_drives_forward_without_a_line(self):
+        for index in (1, 3):
+            with self.subTest(index=index):
+                rig = self.spinning(index)
+                rig.feed("0010", 164)
+                rig.now += 11  # The v46 vehicle run reached the decision at 1661 ms.
+                rig.feed("0000")
+                self.assertIsNone(rig.controller.action)
+                self.assertGreater(min(rig.command), 0)
+                self.assertIn("Upper loaded turn: timed spin complete, forward at 1661 ms", rig.messages)
 
 
 class HallSensorTests(unittest.TestCase):
@@ -272,10 +446,28 @@ class HallSensorTests(unittest.TestCase):
         adc = FakeADC(1.9)
         hall = pc.HallSensor(adc)
         self.assertAlmostEqual(hall.calibrate(), 1.9, places=3)
-        for volts, expected in ((1.95, None), (1.85, None), (2.01, "N"), (1.79, "S"),
+        for volts, expected in ((1.94, None), (1.86, None), (2.01, "N"), (1.79, "S"),
                                 (2.5, "N"), (1.2, "S")):
             adc.volts = volts
             self.assertEqual(hall.classify()[0], expected, volts)
+
+    def test_lower_racks_use_rack_thresholds_in_both_directions(self):
+        for index, limit_mv, baseline, readings in (
+                (0, 50, 2.038, ((1.986, "S"), (1.985, "S"), (2.066, None))),
+                (2, 60, 1.984, ((1.908, "S"), (2.016, None))),
+                (2, 60, 2.039, ((1.986, None),))):  # B1L on the v62 run.
+            adc = FakeADC(baseline)
+            hall = pc.HallSensor(adc)
+            hall.calibrate()
+            threshold = polarity_rig(index, 1, "S").controller.hall_threshold()
+            self.assertEqual(threshold, limit_mv / 1000)
+            for volts, expected in readings:
+                adc.volts = volts
+                self.assertEqual(hall.classify(threshold)[0], expected, (index, volts))
+            for mv, expected in ((-limit_mv - 1, "S"), (-limit_mv + 1, None),
+                                 (limit_mv - 1, None), (limit_mv + 1, "N")):
+                adc.volts = baseline + mv / 1000
+                self.assertEqual(hall.classify(threshold)[0], expected, (index, mv))
 
     def test_classify_requires_calibration(self):
         with self.assertRaises(ValueError):
@@ -331,8 +523,8 @@ class IrGateTests(unittest.TestCase):
 
 
 class UpperExitLineTests(unittest.TestCase):
-    def test_upper_exit_pivot_skips_the_adjacent_line(self):
-        exit_action = pc._UpperExit(0)
+    def test_empty_upper_exit_pivot_skips_the_adjacent_line(self):
+        exit_action = pc._UpperExit(0, loaded=False)
         exit_action.samples = core.MARKER_CONFIRMATIONS
         drive = types.SimpleNamespace(write=lambda l, r: None, stop=lambda: None)
         clock = types.SimpleNamespace(diff_ms=lambda a, b: a - b)
@@ -340,7 +532,7 @@ class UpperExitLineTests(unittest.TestCase):
         self.assertEqual(exit_action.pivot.line_number, pc.AU_EXIT_LINE)
         self.assertEqual(pc.AU_EXIT_LINE, 2)
 
-    def test_a_upper_pickup_uses_the_line_skipping_exit(self):
+    def test_a_upper_pickup_uses_the_loaded_exit(self):
         rig = polarity_rig(1, 1, "N")
         c = rig.controller
         c.stage, c.pickup_commanded = "SPUR_IN", True
@@ -375,8 +567,8 @@ class EmptyUpperRackTests(unittest.TestCase):
 
 
 class UpperBayBiasTests(unittest.TestCase):
-    def test_upper_bay_entry_bias_a_left_b_mirrored(self):
-        for index, bias in ((1, -pc.A_UPPER_BAY_LEFT_BIAS), (3, pc.A_UPPER_BAY_LEFT_BIAS)):
+    def test_upper_bay_entry_a_right_wheel_and_b_a_lower_trim(self):
+        for index, bias in ((1, -pc.A_UPPER_BAY_LEFT_BIAS), (3, pc.A_LOWER_BAY_RIGHT_BIAS)):
             rig = polarity_rig(index, 6, "N")
             c = rig.controller
             c.stage = "SPUR_IN"
@@ -485,22 +677,118 @@ class UpperDescentSteerTests(unittest.TestCase):
 
 
 class DescentFromLogTests(unittest.TestCase):
-    def test_box_edge_under_sides_at_last_row_then_turn_on_main_line(self):
-        """26 Nov log: 1111 (box edge) right after the last row, then 0011 = main line."""
-        rig = polarity_rig(1, 4, "S")
+    def test_last_row_ignores_early_box_markers_then_accepts_a_fresh_crossing(self):
+        for index in (1, 3):
+            for straddles_deadline in (False, True):
+                with self.subTest(index=index, straddles_deadline=straddles_deadline):
+                    rig = polarity_rig(index, 2, "S")
+                    c = rig.controller
+                    c._set_side("B")
+                    c.bay = 2
+                    rig.now = rig.PERIOD - 500
+                    c._stage("COUNT_DOWN_ROWS", rig.now)
+                    rig.row(route_common.opposite(c.spur_side))
+                    self.assertEqual(c.stage, "TO_BOX_EDGE")
+                    started = rig.now
+                    rig.now += 16 - core.POLL_MS
+                    rig.feed("1111")  # v62 accepted this same rack line as the box edge.
+                    self.assertEqual(c.stage, "TO_BOX_EDGE")
+                    self.assertGreater(min(rig.command), 0)
+                    rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                    rig.now = (started + 2999 - core.POLL_MS) % rig.PERIOD
+                    rig.feed("1110" if straddles_deadline else "1100")
+                    self.assertEqual(c.stage, "TO_BOX_EDGE")
+                    rig.now = (started + 3000 - core.POLL_MS) % rig.PERIOD
+                    rig.feed("1111")  # Exactly 3 s: only a new line may count.
+                    if straddles_deadline:
+                        rig.feed("1111", 5)
+                        self.assertEqual(c.stage, "TO_BOX_EDGE")
+                        rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                        rig.feed("1110")
+                        rig.feed("1101")
+                    self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
+                    self.assertIsNone(c.action)
+                    rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                    self.assertEqual(c.stage, "TO_RAMP_BASE")
+                    rig.feed("0011")
+                    self.assertIn("Home base cross reached: pivot LEFT to outer aisle", rig.messages)
+
+    def test_baseline_advances_500_ms_before_either_delivery_turn(self):
+        for route, side in ((1, "B"), (3, "A")):
+            with self.subTest(route=route, side=side):
+                rig = polarity_rig(route, 4, "S" if side == "B" else "N")
+                c = rig.controller
+                c._set_side(side)
+                c._stage("TO_BOX_EDGE", rig.now)
+                rig.feed("1111")
+                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                rig.feed("0011")  # Confirm the second crossing and start the pivot action.
+                self.assertEqual(c.next_stage, "TO_OUTER_CORNER")
+                rig.feed("0000", 490 // core.POLL_MS)
+                self.assertGreater(min(rig.command), 0)
+                rig.feed("0000")  # 500 ms
+                self.assertEqual(rig.command, (0, 0))
+                rig.feed("0000", 140 // core.POLL_MS)
+                self.assertEqual(rig.command, (0, 0))
+                rig.feed("0000")  # 650 ms
+                left, right = rig.command
+                self.assertLess(left * right, 0)
+                self.assertEqual(left > 0, side == "A")
+
+
+class BaselineLeftSearchTests(unittest.TestCase):
+    def finish_baseline_turn(self, route, destination):
+        rig = polarity_rig(route, 4, "S" if destination == "B" else "N")
         c = rig.controller
-        c._set_side("B")
-        c.stage = "COUNT_DOWN_ROWS"
+        c._set_side(destination)
         c._stage("TO_BOX_EDGE", rig.now)
-        rig.feed("1111", 2)  # Box edge, already under the sides: counted.
-        self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
-        rig.feed("1100", 9)  # Sides clear: now look for the main line.
-        self.assertEqual(c.stage, "TO_RAMP_BASE")
-        rig.feed("0000", 2)  # Fronts dark inside the box: drive straight on.
+        rig.feed("1111")
+        rig.feed("1100", core.SIDE_CONFIRMATIONS)
+        rig.feed("0011")
+        rig.feed("0000", 105)
+        rig.feed("1100")
+        self.assertEqual(c.stage, "TO_OUTER_CORNER")
         self.assertIsNone(c.action)
-        rig.feed("0011", 3)  # The main line: second side-on after the ramp.
-        self.assertIsNotNone(c.action)  # Pivot onto the main line.
-        self.assertIn("Home base cross reached: pivot LEFT to outer aisle", rig.messages)
+        return rig
+
+    def test_either_upper_rack_searches_through_box_edge_and_takes_real_corner(self):
+        for route, front in ((1, "1000"), (3, "0100")):
+            with self.subTest(route=route):
+                rig = self.finish_baseline_turn(route, "B")
+                c = rig.controller
+                rig.feed("0000", 1000)
+                self.assertEqual(rig.command, (0.60, 0.70))
+                rig.feed("0011", 3)
+                self.assertTrue(c.box_exit_seen)
+                self.assertEqual(rig.command, (0.60, 0.70))
+                rig.feed(front)
+                self.assertNotEqual(rig.command, (0.60, 0.70))
+                self.assertIsNone(c.lost_since)
+                rig.feed("0000", 2200)
+                self.assertIsNone(c.terminal)
+                self.assertEqual(rig.command, (0.60, 0.70))
+                rig.feed("0010", core.SIDE_CONFIRMATIONS)
+                self.assertIsNotNone(c.action)
+                self.assertEqual(c.action.side, "LEFT")
+                self.assertEqual(c.next_stage, "COUNT_OUTER_LOADING")
+                rig.pivot_to("COUNT_OUTER_LOADING")
+                self.assertIsNone(c.baseline_left_search_ms)
+
+    def test_continuous_loss_gets_all_30_seconds_then_stops(self):
+        rig = self.finish_baseline_turn(1, "B")
+        rig.now += 49000
+        rig.feed("0000")
+        rig.feed("0000", 2999)
+        self.assertIsNone(rig.controller.terminal)
+        self.assertEqual(rig.command, (0.60, 0.70))
+        self.assertIn("front line missing for 30 s", rig.feed("0000"))
+        self.assertEqual(rig.command, (0, 0))
+
+    def test_right_turn_keeps_the_original_lost_line_limit(self):
+        rig = self.finish_baseline_turn(3, "A")
+        rig.feed("0000")
+        self.assertNotEqual(rig.command, (0.60, 0.70))
+        self.assertIn("Front sensors off", rig.feed("0000", core.LINE_LOST_LIMIT_MS // core.POLL_MS))
 
 
 class ExitBoxBeforeCornerTests(unittest.TestCase):
@@ -618,16 +906,22 @@ class FinishMarkerOrderTests(unittest.TestCase):
 class HomeResetTimingTests(unittest.TestCase):
     def test_a_slow_trace_save_does_not_use_up_the_home_pivot_axle_drive(self):
         """30 Nov: the end-of-round save took 0.7 s before the reset timers started."""
-        rig = PolarityMissionRig("NSNS")
+        rig = PolarityMissionRig("SNNS")
+        # Exercise the real B-lower to A-upper reset.
+        rig.start_a_cross_side_return()
+        finish_from_outer_corner(rig)
         rig.begin_current()
-        rig.visit_first_pickup("COUNT_LOADING")
+        rig.visit_first_pickup("TO_CROSS_CORNER")
         saved = pc.TRACE_FLUSH
         try:
             def slow_save():
                 rig.now += 700  # The save blocks the loop for 0.7 s.
 
             pc.TRACE_FLUSH = slow_save
-            self.assertIsNone(loading_and_home(rig))
+            rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)
+            rig.feed("0001", core.SIDE_CONFIRMATIONS)
+            rig.pivot_to("TO_OUTER_CORNER")
+            self.assertIsNone(finish_from_outer_corner(rig))
         finally:
             pc.TRACE_FLUSH = saved
         self.assertEqual(rig.mission.state, "RESET_HOME")
@@ -641,17 +935,28 @@ class HomeResetCentringTests(unittest.TestCase):
         self.assertEqual(reset.pivot.side, "RIGHT")
         self.assertEqual(reset.pivot.extra_ms, pc.HOME_RESET_EXTRA_TURN_MS)
 
-    def test_axle_drive_before_the_home_pivot_is_extended(self):
-        for reverse in (True, False):
-            reset = pc._HomeResetOneSide("LEFT", 0, reverse_to_start=reverse)
-            self.assertEqual(reset.pivot.pivot.axle_ms,
-                             core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS)
+    def test_ramp_heading_advances_500_ms_then_pauses_before_pivot(self):
+        for side in ("LEFT", "RIGHT"):
+            rig = Rig()
+            reset = pc._HomeResetOneSide(side, 0, reverse_to_start=False)
+            for now in (400, 499):
+                reset.step(rig, rig, now, (1, 1, 0, 0), rig.messages.append)
+                self.assertGreater(min(rig.command), 0)
+            for now in (500, 649):
+                reset.step(rig, rig, now, (1, 1, 0, 0), rig.messages.append)
+                self.assertEqual(rig.command, (0, 0))
+            reset.step(rig, rig, 650, (0, 0, 0, 0), rig.messages.append)
+            self.assertLess(rig.command[0] * rig.command[1], 0)
+        normal = pc._HomeResetOneSide("LEFT", 0, reverse_to_start=True)
+        self.assertEqual(normal.pivot.pivot.axle_ms, core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS)
 
     def test_pose_with_one_side_sensor_is_accepted_and_starts_the_next_round(self):
-        rig = PolarityMissionRig("NSNS")
-        rig.begin_current()
-        rig.visit_first_pickup("COUNT_LOADING")
-        self.assertIsNone(loading_and_home(rig))
+        rig = PolarityMissionRig("SNNS")
+        # Test the reverse-to-start controller independently of the direct B-aisle entry.
+        rig.controller.rack = "B"
+        rig.controller.route_complete = True
+        rig.controller.stop("Synthetic route completion for home-reset test")
+        rig.feed("1100")
         rig.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
         rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
         rig.until(lambda: rig.mission.reset.started is not None)
@@ -972,13 +1277,12 @@ class LowerPickupTurnContactTests(unittest.TestCase):
             controller.bay = bay
             self.assertEqual(controller._loaded_turn_contacts(), contacts, "bay %d" % bay)
 
-    def test_b_lower_keeps_its_original_loaded_turn_contacts(self):
-        """B lower was reverted to its original behaviour: 3 contacts at every bay."""
+    def test_b_lower_loaded_turn_counts_by_bay(self):
         rig = polarity_rig(2, 1, "S")
         self.assertEqual(rig.controller.profile["name"], "B lower")
         for bay in range(1, 7):
             rig.controller.bay = bay
-            self.assertEqual(rig.controller._loaded_turn_contacts(), 3, "bay %d" % bay)
+            self.assertEqual(rig.controller._loaded_turn_contacts(), 1 if bay == 1 else 3, "bay %d" % bay)
 
     def test_upper_racks_ignore_the_lower_turn_table(self):
         for index in (1, 3):
@@ -1126,17 +1430,19 @@ class RampClimbTests(unittest.TestCase):
 
 
 class UpperThresholdTests(unittest.TestCase):
-    def test_upper_racks_use_lower_hall_threshold(self):
-        adc = FakeADC(2.039)
+    def test_both_upper_racks_use_50_mv_in_both_directions(self):
+        adc = FakeADC(2.040)
         hall = pc.HallSensor(adc)
         hall.calibrate()
-        adc.volts = 2.079  # A3U reading on 26 Nov: +0.040 V.
-        self.assertIsNone(hall.classify(threshold_v=pc.HALL_THRESHOLD_V)[0])
-        self.assertEqual(hall.classify(threshold_v=pc.HALL_THRESHOLD_UPPER_V)[0], "N")
-        adc.volts = 1.992  # A4U: -0.047 V.
-        self.assertEqual(hall.classify(threshold_v=pc.HALL_THRESHOLD_UPPER_V)[0], "S")
-        self.assertEqual(polarity_rig(1, 1, "N").controller.hall_threshold(), pc.HALL_THRESHOLD_UPPER_V)
-        self.assertEqual(polarity_rig(0, 1, "N").controller.hall_threshold(), pc.HALL_THRESHOLD_V)
+        for index in (1, 3):
+            threshold = polarity_rig(index, 1, "N").controller.hall_threshold()
+            self.assertEqual(threshold, 0.050)
+            for voltage, expected in ((2.077, None), (2.089, None), (2.091, "N"),
+                                      (1.991, None), (1.989, "S"), (1.984, "S")):
+                adc.volts = voltage
+                self.assertEqual(hall.classify(threshold_v=threshold)[0], expected)
+        self.assertEqual(polarity_rig(0, 1, "N").controller.hall_threshold(), 0.050)
+        self.assertEqual(polarity_rig(2, 1, "S").controller.hall_threshold(), 0.060)
 
 
 class PolarityRouteTests(unittest.TestCase):
@@ -1212,43 +1518,72 @@ class PolarityRouteTests(unittest.TestCase):
         rig.turnaround()
         rig.feed("1100")
         rig.feed("1111")
-        rig.pivot_to("TO_REENTRY_CORNER")
+        rig.pivot_to("COUNT_LOADING")
         return rig
 
-    def test_b1l_reenters_right_aisle_for_loading_4(self):
+    def test_b1l_takes_first_fresh_right_signal_and_opens_at_loading_4(self):
         rig = self.b1l_loading_4_return()
         c = rig.controller
-        rig.row("RIGHT")
+        rig.feed("1101", core.SIDE_CONFIRMATIONS)  # Exit marker still under the right sensor.
         self.assertIsNone(c.action)
-        rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
-        rig.feed("0001", core.SIDE_CONFIRMATIONS)
-        self.assertEqual(c.action.side, "LEFT")
-        rig.pivot_to("COUNT_OUTER_LOADING")
         rig.row("LEFT")
-        self.assertIsNone(c.action)  # Loading 3, already occupied.
+        self.assertIsNone(c.action)
+        rig.clear_b_lower_rack()
+        rig.feed("1101")  # Single right-only sample after the gap.
         self.assertEqual(c.branch.count, 1)
-        rig.row("LEFT")
-        self.assertEqual(c.action.side, "LEFT")
-        self.assertTrue(c.pickup_commanded)
+        self.assertEqual(c.action.side, "RIGHT")
+        self.assertIn("Pivoting RIGHT into Loading 4", rig.messages)
+        rig.pivot_to("LOADING_FORWARD")
+        rig.until(lambda: any(command == "OPEN" for _, command, _ in rig.servo))
         self.assertEqual(c.destination, "Loading 4")
 
-    def test_b1l_reentry_timeout_keeps_loading_4_free(self):
+    def test_b_lower_uses_clear_gap_then_loading_4_and_3_from_each_pickup(self):
+        for bay in range(1, 7):
+            for destination, target in (("Loading 4", 1), ("Loading 3", 2)):
+                with self.subTest(bay=bay, destination=destination):
+                    rig = polarity_rig(2, bay, "S", free={"A": [], "B": [destination]})
+                    c = rig.controller
+                    begin(rig)
+                    for current in range(1, bay + 1):
+                        rig.visit(current, take=current == bay)
+                    rig.feed("1101", 2100 // core.POLL_MS)  # A held line never starts the timer.
+                    for marker in ("1101", "1110", "1111"):
+                        rig.feed("1100", 2000 // core.POLL_MS - 1)
+                        rig.feed(marker)  # Either side interrupts a 1.99 s gap.
+                        self.assertEqual(c.branch.count, 0)
+                        self.assertIsNone(c.action)
+                    for number in range(1, target + 1):
+                        # First right arrives exactly 2 s after both sides clear.
+                        rig.feed("1100", 2000 // core.POLL_MS if number == 1 else core.SIDE_CONFIRMATIONS)
+                        rig.feed("1101")
+                        self.assertEqual(c.branch.count, number)
+                        if number < target:
+                            rig.feed("1101", core.SIDE_CONFIRMATIONS)
+                            self.assertEqual(c.branch.count, number)
+                            self.assertIsNone(c.action)
+                    self.assertEqual(c.action.side, "RIGHT")
+                    self.assertIn("Pivoting RIGHT into " + destination, rig.messages)
+
+    def test_b1l_loading_4_entry_timeout_keeps_box(self):
         rig = self.b1l_loading_4_return()
         c = rig.controller
-        rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
-        rig.feed("0001", core.SIDE_CONFIRMATIONS)
-        rig.feed("0000", (c.action.axle_ms + core.PIVOT_STOP_MS) // core.POLL_MS + 2)
-        self.assertEqual(rig.command, (-core.PIVOT_DUTY, core.PIVOT_DUTY))
-        result = rig.feed("0000", c.action.timeout_ms // core.POLL_MS + 2)
-        self.assertIn("Pivot LEFT timed out", result)
+        elapsed = rig.diff_ms(rig.now, c.loading_clear_since)
+        self.assertGreater(elapsed, 0)  # Already clear during the exit pivot.
+        self.assertLess(elapsed, 2000)
+        rig.feed("1100", (2000 - elapsed) // core.POLL_MS - 1)
+        rig.feed("1101")
+        rig.now += c.action.axle_ms + core.PIVOT_STOP_MS + c.action.timeout_ms
+        result = rig.feed("0000")
+        self.assertIn("Pivot RIGHT timed out", result)
+        self.assertNotIn("OPEN", [command for _, command, _ in rig.servo])
         self.assertEqual(rig.command, (0, 0))
         self.assertFalse(c.dropoff_commanded)
         self.assertEqual(rig.free["B"], ["Loading 4"])
 
-    def test_full_side_leaves_the_box(self):
-        rig = polarity_rig(0, 1, "S", free={"A": ["Loading 1"], "B": []})
+    def test_all_areas_full_leaves_the_box(self):
+        rig = polarity_rig(0, 1, "S", free={"A": [], "B": []})
         begin(rig)
-        rig.visit(1)  # Magnet seen, but no free loading on the south side.
+        rig.visit(1)
         self.assertEqual(rig.controller.stage, "SPUR_IN")
         self.assertEqual(rig.controller.bay, 2)
         self.assertFalse(rig.controller.pickup_commanded)
@@ -1295,6 +1630,45 @@ class PolarityRouteTests(unittest.TestCase):
 
 
 class HallApproachTests(unittest.TestCase):
+    def test_b2l_short_vehicle_trace_reaches_hall_then_picks_or_skips(self):
+        for magnet in ("S", None):
+            with self.subTest(magnet=magnet):
+                rig = polarity_rig(2, 2 if magnet else None, magnet)
+                c = rig.controller
+                begin(rig)
+                rig.visit(1)
+                self.assertEqual((c.bay, c.stage), (2, "SPUR_IN"))
+                # Sample intervals from the v59 run, starting at B2L spur entry.
+                for delay, pattern in ((2, "1100"), (510, "1000"), (102, "1100"),
+                                       (102, "1100"), (101, "0000")):
+                    rig.now += delay - core.POLL_MS
+                    rig.feed(pattern)
+                rig.feed("0000")
+                self.assertIsNone(c.action)
+                rig.feed("0000")
+                self.assertIsInstance(c.action, pc._HallApproach)
+                self.assertEqual(rig.servo, [])
+                if magnet:
+                    rig.until(lambda: any(cmd == "CLOSE" for _, cmd, _ in rig.servo), "0000")
+                    self.assertIn("Pick SOUTH at B2L -> Loading 3", rig.messages)
+                else:
+                    rig.until(lambda: "B2L line end: DETECTOR SKIP" in rig.messages, "0000")
+                    self.assertEqual(rig.servo, [])
+
+    def test_short_spur_requires_b2l_front_pair_and_enough_visible_travel(self):
+        for rack, bay, pattern, visible_ms in ((2, 2, "1000", 710), (2, 2, "1100", 590),
+                                               (2, 3, "1100", 710), (0, 2, "1100", 710)):
+            with self.subTest(rack=rack, bay=bay, pattern=pattern, visible_ms=visible_ms):
+                rig = polarity_rig(rack, bay, "S")
+                c = rig.controller
+                c.bay = bay
+                c._stage("SPUR_IN", rig.now)
+                rig.feed(pattern, visible_ms // core.POLL_MS + 1)
+                rig.feed("0000", core.MARKER_CONFIRMATIONS)
+                self.assertFalse(c.spur_end_armed)
+                self.assertIsNone(c.action)
+                self.assertEqual(rig.servo, [])
+
     def test_hall_requires_post_turn_pair_and_accumulated_visible_travel(self):
         for index in range(len(pc.ROUTE_BASES)):
             with self.subTest(round=index):
@@ -1425,7 +1799,7 @@ class LoadedPickupTurnTests(unittest.TestCase):
                 rig.feed("0000", core.PIVOT_STOP_MS // core.POLL_MS + 1)
                 self.assertLess(rig.command[0], 0)
                 self.assertGreater(rig.command[1], 0)
-                rig.exit_pivot_to(rig.box_edge_stage())  # Skips the adjacent line first.
+                rig.exit_pivot_to(rig.box_edge_stage())
                 self.assertIn("UP", [event[1] for event in rig.servo])
 
     def test_upper_exit_square_up_after_long_reverse_turns_anyway(self):
@@ -1468,25 +1842,56 @@ class LoadedPickupTurnTests(unittest.TestCase):
             self.assertEqual(rig.command, (0, 0))
             self.assertIsNone(rig.controller.action)
 
-    def test_all_four_routes_reverse_for_their_level_then_hold_pivot_until_the_final_pair(self):
-        routes = (("N", (0.55, -0.55)), ("N", (-0.55, 0.55)),
-                  ("S", (-0.55, 0.55)), ("S", (0.55, -0.55)))
-        for index, (polarity, wheels) in enumerate(routes):
-            if index in (1, 3):  # Both upper racks use the side-marker reverse exit.
-                continue
+    def b1l_spinning(self, polarity):
+        rig = polarity_rig(2, 1, polarity)
+        begin(rig)
+        for _ in range(3):
+            rig.row("LEFT")
+        rig.pivot_to("SPUR_IN")
+        rig.line_end()
+        rig.until(lambda: "TURN 180" in rig.controller.action.label)
+        rig.until(lambda: rig.command[0] < 0 < rig.command[1], bits="1111")
+        return rig
+
+    def test_b1l_drives_forward_on_first_either_front_after_leaving_line(self):
+        for polarity, bits in (("N", "1011"), ("S", "0100"), ("S", "1111")):
+            with self.subTest(polarity=polarity, bits=bits):
+                rig = self.b1l_spinning(polarity)
+                rig.feed("1001")  # Still on the starting line.
+                self.assertLess(rig.command[0], 0)
+                rig.feed("0011")  # Both fronts dark; the sides may be lit.
+                self.assertLess(rig.command[0], 0)
+                start = len(rig.commands)
+                rig.feed(bits)  # First fresh front sample, even before the old minimum turn time.
+                self.assertEqual(rig.controller.stage, "SPUR_EXIT")
+                self.assertIsNone(rig.controller.action)
+                self.assertEqual([cmd[1:] for cmd in rig.commands[start:]], [(0.65, 0.65)])
+
+    def test_b1l_missing_line_stops_at_existing_turn_timeout(self):
+        rig = self.b1l_spinning("N")
+        rig.feed("0011")
+        rig.now += core.TURN_180_TIMEOUT_MS
+        self.assertIn("timed out", rig.feed("0011"))
+        self.assertEqual(rig.command, (0, 0))
+
+    def test_a1l_and_b2l_keep_their_reverse_and_front_pair_confirmation(self):
+        for index, bay, polarity, wheels in ((0, 1, "N", (0.55, -0.55)), (2, 2, "S", (-0.55, 0.55))):
             with self.subTest(route=index):
-                rig = polarity_rig(index, 1, polarity)
+                rig = polarity_rig(index, bay, polarity)
                 c = rig.controller
                 begin(rig)
                 for unused in range(1 if c.upper else 3):
                     rig.row(c.spur_side)
                 rig.pivot_to("SPUR_IN")
                 rig.line_end()
+                if bay == 2:
+                    rig.next_bay()
+                    rig.line_end()
                 first_pickup_command = len(rig.commands)
                 rig.until(lambda: "TURN 180" in c.action.label)
                 reverse = [now for now, left, right in rig.commands[first_pickup_command:]
                            if (left, right) == (-0.60, -0.60)]
-                expected_ms = (1700, 1000, 1700, 1000)[index]
+                expected_ms = 1700
                 self.assertEqual(len(reverse), expected_ms // core.POLL_MS)
                 self.assertEqual(rig.diff_ms(reverse[-1], reverse[0]) + core.POLL_MS, expected_ms)
                 rig.feed("0011", core.PIVOT_STOP_MS // core.POLL_MS - 1)
@@ -1494,7 +1899,7 @@ class LoadedPickupTurnTests(unittest.TestCase):
                 rig.feed("0011", core.PIVOT_MIN_MS // core.POLL_MS + 1)
 
                 samples = 2
-                for unused in range(c._loaded_turn_contacts() - 1):  # Bay 1: one contact, both racks.
+                for unused in range(c._loaded_turn_contacts() - 1):
                     rig.feed("1110", samples)
                     rig.feed("0011", core.PIVOT_DARK_MS // core.POLL_MS + 1)
                 rig.feed("1111", samples - 1)
@@ -1516,7 +1921,8 @@ class PickupAreaDutyTests(unittest.TestCase):
                 begin(rig)
                 rig.feed("1100")
                 approach = 0.80 if c.upper else pc.POLARITY_MAIN_DUTY  # Full power on the aisle.
-                self.assertEqual(rig.command, (approach, approach))
+                bias = pc.A_LOWER_BAY_RIGHT_BIAS / 2 if index == 3 else 0
+                self.assertEqual(rig.command, (approach + bias, approach - bias))
                 for unused in range(1 if c.upper else 3):
                     rig.row(c.spur_side)
                 self.assertEqual(rig.command, (0, 0))
@@ -1570,18 +1976,73 @@ class LineRecoveryTests(unittest.TestCase):
 
 
 class DropoffExitTests(unittest.TestCase):
-    def ready_to_reverse(self, index, polarity):
-        rig = polarity_rig(index, 2, polarity)
+    def ready_to_reverse(self, index, polarity, release_pattern="1100", bay=2, free=None):
+        rig = polarity_rig(index, bay, polarity, free=free)
         c = rig.controller
         begin(rig)
-        rig.visit(1)
-        rig.visit(2, take=True)
+        for current in range(1, bay + 1):
+            rig.visit(current, take=current == bay)
+        rig.clear_b_lower_rack()
         for unused in range(c._loading_branch_target()):
             rig.row(route_common.opposite(c.spur_side))
         rig.pivot_to("LOADING_FORWARD")
         rig.until(lambda: c.action is not None)
-        rig.until(lambda: "REVERSE" in c.action.label)
+        rig.until(lambda: "REVERSE" in c.action.label, bits=release_pattern)
         return rig
+
+    def test_loading_4_alone_backs_up_300_ms_before_release(self):
+        for area in ("Loading 1", "Loading 2", "Loading 3", "Loading 4"):
+            with self.subTest(area=area):
+                rig = polarity_rig(3, 1, "S")
+                c = rig.controller
+                c.destination, c.pickup_commanded = area, True
+                c._stage("LOADING_FORWARD", rig.now)
+                rig.feed("1100", core.DROPOFF_FORWARD_MS // core.POLL_MS - 1)
+                self.assertTrue(all(duty > 0 for duty in rig.command))
+                rig.feed("1101")
+                if area == "Loading 4":
+                    first_reverse = rig.now
+                    for _ in range(300 // core.POLL_MS):
+                        self.assertEqual(rig.command, (-core.REVERSE_DUTY, -core.REVERSE_DUTY))
+                        self.assertEqual(rig.servo, [])
+                        rig.feed("1101")
+                    self.assertEqual(rig.diff_ms(rig.now, first_reverse), 300)
+                self.assertEqual(rig.command, (0, 0))
+                self.assertEqual(c.action.label, "GRIPPER OPEN")
+                rig.until(lambda: any(event[1] == "OPEN" for event in rig.servo))
+                self.assertEqual([event[1] for event in rig.servo], ["DOWN", "OPEN"])
+                self.assertEqual(rig.command, (0, 0))
+
+    def test_stop_during_loading_4_backoff_keeps_claw_closed(self):
+        rig = polarity_rig(3, 1, "S")
+        c = rig.controller
+        c.destination, c.pickup_commanded = "Loading 4", True
+        c._stage("LOADING_FORWARD", rig.now)
+        rig.until(lambda: all(duty < 0 for duty in rig.command))
+        c.stop("Stopped by button")
+        rig.feed("1100", 400 // core.POLL_MS)
+        self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(rig.servo, [])
+
+    def test_loading_4_ignores_held_marker_until_it_clears_and_returns(self):
+        rig = self.ready_to_reverse(2, "S", "1101", bay=1, free={"A": [], "B": ["Loading 4"]})
+        c = rig.controller
+        self.assertEqual(c.destination, "Loading 4")
+        for bits, ticks in (("1101", 10), ("1100", 2), ("1101", 3), ("1100", 3),
+                            ("0101", 2), ("0100", 1), ("0101", 2)):
+            rig.feed(bits, ticks)
+            self.assertEqual(c.action.motion.label, "REVERSE")
+            self.assertEqual(rig.command, (-core.REVERSE_DUTY, -core.REVERSE_DUTY))
+        rig.feed("0101")
+        self.assertEqual(c.action.motion.label, "PIVOT LEFT")
+
+    def test_loading_3_accepts_next_marker_when_reverse_starts_clear(self):
+        rig = self.ready_to_reverse(2, "S")
+        self.assertEqual(rig.controller.destination, "Loading 3")
+        rig.feed("0101", 2)
+        self.assertEqual(rig.controller.action.motion.label, "REVERSE")
+        rig.feed("0101")
+        self.assertEqual(rig.controller.action.motion.label, "PIVOT LEFT")
 
     def test_straight_reverse_until_either_side_starts_home_pivot(self):
         for index, polarity, side in ((0, "N", "RIGHT"), (2, "S", "LEFT")):
@@ -1610,11 +2071,14 @@ class DropoffExitTests(unittest.TestCase):
                     self.assertEqual(rig.command, (core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY))
 
     def test_reverse_without_a_side_marker_times_out_without_counting_a_dropoff(self):
-        rig = self.ready_to_reverse(0, "N")
-        rig.now += core.REVERSE_TIMEOUT_MS
-        self.assertIn("reverse timed out", rig.feed("1100"))
-        self.assertFalse(rig.controller.dropoff_commanded)
-        self.assertEqual(rig.command, (0, 0))
+        for pattern in ("1100", "1101"):
+            with self.subTest(pattern=pattern):
+                rig = self.ready_to_reverse(0, "N", pattern)
+                rig.feed(pattern, 10)
+                rig.now = rig.controller.action.motion.started + core.REVERSE_TIMEOUT_MS - core.POLL_MS
+                self.assertIn("reverse timed out", rig.feed(pattern))
+                self.assertFalse(rig.controller.dropoff_commanded)
+                self.assertEqual(rig.command, (0, 0))
 
 
 class RampDutyTests(unittest.TestCase):
@@ -1666,6 +2130,9 @@ class PolarityMissionRig(MissionRig):
         c = self.controller
         if c.stage == "AU1_LOCK":
             self.until(lambda: c.stage == "COUNT_FIRST")
+        elif c.stage == "COUNT_FIRST" and self.mission.round_index == 1:
+            # The fourth baseline marker already turned us onto the B-lower aisle.
+            return
         elif not c.upper:
             # Lower-rack departure from the box (by rack, not round number).
             first_a = c.profile["rack"] == "A"
@@ -1684,9 +2151,17 @@ class PolarityMissionRig(MissionRig):
             self.feed("1111", 3)
             self.feed("1100", 5)
 
+    def start_a_cross_side_return(self):
+        """Pick a south box on A lower and cross the baseline to unload on side B."""
+        self.begin_current()
+        self.visit_first_pickup("TO_CROSS_CORNER")
+        self.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)
+        self.feed("0010", core.SIDE_CONFIRMATIONS)
+        self.pivot_to("TO_OUTER_CORNER")
+
     def visit_first_pickup(self, return_stage):
         c = self.controller
-        for unused in range(1 if c.upper else 3):
+        for unused in range(c.first_bay_branches):
             self.row(c.spur_side)
         self.pivot_to("SPUR_IN")
         self.line_end()
@@ -1703,7 +2178,8 @@ class PolarityMissionRig(MissionRig):
         side = "LEFT" if self.controller.rack == "A" else "RIGHT"
         if self.mission.state != "RESET_HOME" or self.mission.reset.pivot.side != side:
             raise AssertionError("Home reset did not start on the delivery side")
-        self.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
+        axle_ms = self.mission.reset.pivot.pivot.axle_ms
+        self.feed("1100", (axle_ms + core.PIVOT_STOP_MS) // core.POLL_MS)
         self.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
         if previous + 1 in pc.FROM_RAMP_ROUNDS:  # Upper racks start from the home pivot.
             self.until(lambda: self.mission.round_index == previous + 1)
@@ -1711,6 +2187,145 @@ class PolarityMissionRig(MissionRig):
         self.until(lambda: self.mission.reset.started is not None)
         self.feed("1111", core.HOME_RESET_CONFIRMATIONS)
         self.until(lambda: self.mission.round_index == previous + 1, "1111")
+
+
+class LowerRackHandoffTests(unittest.TestCase):
+    def south_dropoff(self, loading):
+        rig = PolarityMissionRig("SNNS")
+        if loading == 4:
+            rig.mission.free["B"].remove("Loading 3")
+        rig.start_a_cross_side_return()
+        rig.feed("1100", pc.OUTER_CORNER_IGNORE_MS // core.POLL_MS + 2)
+        rig.feed("0010", core.SIDE_CONFIRMATIONS)
+        rig.pivot_to("COUNT_OUTER_LOADING")
+        reach_dropoff_pivot(rig)
+        self.assertEqual(rig.controller.destination, "Loading %d" % loading)
+        self.assertIn("Dropoff: side marker confirmed, pivoting RIGHT", rig.messages)
+        self.assertEqual(rig.mission.round_index, 0)
+        return rig
+
+    def test_south_dropoff_counts_only_fresh_left_spurs_to_b1l(self):
+        for loading, remaining in ((3, 2), (4, 1)):
+            with self.subTest(loading=loading):
+                rig = self.south_dropoff(loading)
+                a = rig.controller
+                servo = list(rig.servo)
+                rig.pivot_to("COUNT_FIRST")
+                b = rig.controller
+                self.assertEqual((b.profile["name"], b.branch.count, b.first_bay_branches),
+                                 ("B lower", 0, remaining))
+                self.assertTrue(a.delivered and a.dropoff_commanded and a.route_complete)
+                self.assertNotIn(a.destination, rig.mission.free["B"])
+                self.assertEqual(rig.mission.completed_rounds, 1)
+                self.assertEqual(rig.servo, servo)
+                rig.feed("1110", core.SIDE_CONFIRMATIONS * 2)  # Still on the unloading spur.
+                self.assertEqual(b.branch.count, 0)
+                rig.row("RIGHT")
+                self.assertEqual(b.branch.count, 0)
+                for _ in range(remaining - 1):
+                    rig.row("LEFT")
+                    self.assertIsNone(b.action)
+                rig.row("LEFT")
+                self.assertIn("PIVOT LEFT", b.action.label)
+                rig.pivot_to("SPUR_IN")
+                self.assertEqual(b.slots[b.bay - 1], "B1L")
+
+    def test_failed_south_exit_turn_does_not_start_b_lower(self):
+        rig = self.south_dropoff(3)
+        rig.now += core.PIVOT_STOP_MS + core.PIVOT_TIMEOUT_MS
+        rig.feed("0000")
+        self.assertEqual(rig.mission.state, "STOPPED")
+        self.assertEqual(rig.mission.completed_rounds, 0)
+        self.assertEqual(rig.command, (0, 0))
+
+    def reach_connector(self):
+        rig = PolarityMissionRig("NSNS")
+        rig.begin_current()
+        rig.visit_first_pickup("COUNT_LOADING")
+        reach_finish_leg(rig)
+        self.assertEqual(rig.mission.round_index, 0)
+        return rig
+
+    def test_four_distinct_left_lines_turn_into_the_aisle_before_counting_b1l(self):
+        rig = self.reach_connector()
+        a = rig.controller
+        n = core.SIDE_CONFIRMATIONS
+        servo = list(rig.servo)
+
+        # The signal still high from the preceding turn is not a fresh marker.
+        rig.feed("1110", n + 4)
+        rig.feed("1101", n + 2)
+        rig.feed("1110", n - 1)  # Short left flash.
+        for marker in ("1110", "1111", "0010"):
+            rig.feed("1101", n)  # Left clears with right still high.
+            rig.feed(marker, n + 5)  # A wide stripe still counts only once.
+            rig.feed("1100", n - 1)  # Too short to rearm.
+            rig.feed(marker, n + 2)
+            self.assertIsNone(a.action)
+            self.assertEqual(rig.mission.round_index, 0)
+            self.assertEqual(rig.mission.completed_rounds, 0)
+            self.assertGreater(min(rig.command), 0)
+
+        rig.feed("1100", n)
+        self.assertEqual(a.stage, "TO_FIRST_CORNER")
+        # The same departure guard and corner test as on A, with sides mirrored.
+        rig.feed("0010", n)
+        self.assertIsNone(a.action)
+        rig.until(lambda: rig.diff_ms(rig.now, a.departure_started) >= core.START_SIDE_IGNORE_MS)
+        for pattern in ("1110", "1010", "0110", "0011", "0001"):
+            rig.feed(pattern, n)
+            self.assertIsNone(a.action, pattern)
+        rig.feed("0010", n - 1)
+        self.assertIsNone(a.action)
+        rig.feed("0010")
+        self.assertEqual(a.action.side, "LEFT")
+        self.assertIs(rig.controller, a)
+        self.assertEqual(rig.mission.completed_rounds, 0)
+        rig.feed("1100", (core.AXLE_ALIGN_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
+        rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
+        self.assertLess(rig.command[0], 0)
+        self.assertGreater(rig.command[1], 0)
+        self.assertIs(rig.controller, a)
+        rig.until(lambda: rig.mission.round_index == 1, "1100", limit=10)
+
+        b = rig.controller
+        self.assertEqual((b.profile["name"], b.stage, b.branch.count), ("B lower", "COUNT_FIRST", 0))
+        self.assertEqual(rig.mission.completed_rounds, 1)
+        self.assertEqual([cmd[1:] for cmd in rig.commands if cmd[0] == rig.now],
+                         [(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)])
+        self.assertEqual(rig.servo, servo)
+        self.assertNotIn("Loading 1", rig.mission.free["A"])
+        for _ in range(2):
+            rig.row("LEFT")
+            self.assertIsNone(b.action)
+        rig.row("LEFT")
+        rig.pivot_to("SPUR_IN")
+        self.assertEqual(b.slots[b.bay - 1], "B1L")
+
+    def test_missing_fourth_marker_stops_on_the_route_deadline(self):
+        rig = self.reach_connector()
+        for _ in range(3):
+            rig.row("LEFT")
+        rig.now = (rig.now + rig.controller.profile["leg_timeout_ms"]) % rig.PERIOD
+        rig.feed("1100")
+        self.assertEqual(rig.mission.state, "STOPPED")
+        self.assertEqual(rig.command, (0, 0))
+        self.assertEqual(rig.mission.round_index, 0)
+
+    def test_failed_fourth_marker_pivot_cannot_start_b_lower(self):
+        rig = self.reach_connector()
+        for _ in range(3):
+            rig.row("LEFT")
+        rig.feed("1100", core.SIDE_CONFIRMATIONS)
+        rig.until(lambda: rig.diff_ms(rig.now, rig.controller.departure_started) >= core.START_SIDE_IGNORE_MS)
+        rig.feed("0010", core.SIDE_CONFIRMATIONS)
+        self.assertIsNotNone(rig.controller.action)
+        rig.now += core.AXLE_ALIGN_MS + core.PIVOT_STOP_MS + core.PIVOT_TIMEOUT_MS
+        rig.feed("0000")
+        self.assertEqual(rig.mission.state, "STOPPED")
+        self.assertEqual(rig.mission.round_index, 0)
+        self.assertEqual(rig.mission.completed_rounds, 0)
+        self.assertEqual(rig.command, (0, 0))
 
 
 class PolarityMissionTests(unittest.TestCase):
@@ -1735,14 +2350,13 @@ class PolarityMissionTests(unittest.TestCase):
         rig.begin_current()
         rig.visit_first_pickup("COUNT_LOADING")
         self.assertIsNone(loading_and_home(rig))
-        rig.reset_to_next()
         self.assertEqual(rig.mission.round_index, 1)
         self.assertEqual(rig.controller.profile["name"], "B lower")
         rig.begin_current()
         rig.visit_first_pickup("COUNT_LOADING")
         self.assertIsNone(loading_and_home(rig))
         self.assertEqual(rig.mission.state, "RESET_HOME")
-        rig.feed("1100", ((core.HOME_RESET_AXLE_MS + pc.HOME_RESET_AXLE_EXTRA_MS) + core.PIVOT_STOP_MS) // core.POLL_MS)
+        rig.feed("1100", (pc.HOME_RAMP_ADVANCE_MS + core.PIVOT_STOP_MS) // core.POLL_MS)
         rig.feed("0000", (core.PIVOT_MIN_MS + core.PIVOT_DARK_MS) // core.POLL_MS + 2)
 
         self.assertEqual(rig.mission.reverse_drive.last, (0.55, -0.55))  # B side: pivot RIGHT.
@@ -1804,11 +2418,6 @@ class PolarityMissionTests(unittest.TestCase):
                 rig.pivot_to("TO_OUTER_CORNER")
                 result = finish_from_outer_corner(rig)
             else:
-                if stage == "TO_REENTRY_CORNER":
-                    rig.row("RIGHT")  # Pass Loading 3 on the way to the corner.
-                    rig.feed("1100", pc.CORNER_SIDE_QUIET_MS // core.POLL_MS + 2)  # Quiet before the corner.
-                    rig.feed("0001", core.SIDE_CONFIRMATIONS)
-                    rig.pivot_to("COUNT_OUTER_LOADING")
                 result = loading_and_home(rig)
 
             self.assertEqual(c.dropoff_commanded, destination is not None)
@@ -1820,7 +2429,8 @@ class PolarityMissionTests(unittest.TestCase):
             self.assertEqual(rig.mission.completed_rounds, index + 1)
             if index < 3:
                 self.assertIsNone(result)
-                rig.reset_to_next()
+                if rig.mission.round_index == index:
+                    rig.reset_to_next()
         self.assertEqual(rig.command, (0, 0))
         self.assertEqual([line for line in rig.messages if line.startswith("Dropoff sequence complete")],
                          ["Dropoff sequence complete at " + area for area in destinations if area])
@@ -1842,14 +2452,23 @@ class PolarityMissionTests(unittest.TestCase):
                         stages.append("TO_RAMP_BASE")  # Turns at the first crossing.
                     elif side != rack:
                         stages.append("TO_CROSS_CORNER")
-                    elif rack == "B" and area == 4:
-                        stages.append("TO_REENTRY_CORNER")
                     else:
                         stages.append("COUNT_LOADING")
                 rig, result = self.replay_four_rounds(
                     order, tuple("Loading %d" % area for area in loadings), stages)
                 self.assertEqual(rig.mission.free, {"A": [], "B": []})
                 self.assertEqual(rig.mission.state, "DONE")
+                self.assertIn("All four loading areas", result)
+
+    def test_four_boxes_of_one_polarity_fill_both_sides(self):
+        for polarity, areas, first_two in (
+                ("S", (3, 4, 2, 1), ("TO_CROSS_CORNER", "COUNT_LOADING")),
+                ("N", (1, 2, 3, 4), ("COUNT_LOADING", "TO_CROSS_CORNER"))):
+            with self.subTest(polarity=polarity):
+                rig, result = self.replay_four_rounds(
+                    polarity * 4, tuple("Loading %d" % n for n in areas),
+                    first_two + ("TO_RAMP_BASE", "TO_RAMP_BASE"))
+                self.assertEqual(rig.mission.free, {"A": [], "B": []})
                 self.assertIn("All four loading areas", result)
 
     def test_four_rounds_without_a_fourth_drop_report_incomplete(self):

@@ -188,14 +188,15 @@ class PortedRoutesTests(unittest.TestCase):
             self.assertEqual(rig.command, expected)
 
     def test_pickup_turn_uses_profile_count_ignores_sides_and_mirrors_power(self):
-        for unused, entry in ENTRIES:
-            if entry is a_upper_test:
-                continue
-            rig = RouteRig(entry, test_pickup_bay=1)
-            target = 3 if entry is b_lower_test else 4
+        # B1L uses a fresh single front reading. B2L still uses the profile count.
+        for entry, bay, target in ((b_lower_test, 2, 3), (b_upper_test, 1, 4)):
+            rig = RouteRig(entry, test_pickup_bay=bay)
             self.assertEqual(rig.controller.pickup_turn_contacts, target)
             self.enter_first_spur(rig)
             rig.line_end()
+            if bay == 2:
+                rig.next_bay()
+                rig.line_end()
             rig.until(lambda: "TURN 180" in rig.controller.action.label)
             rig.feed("0011", (core.PIVOT_STOP_MS + core.PIVOT_MIN_MS) // core.POLL_MS + 3)
             for contact in range(1, target + 1):
@@ -211,17 +212,14 @@ class PortedRoutesTests(unittest.TestCase):
             self.assertEqual(rig.controller.stage, "SPUR_EXIT")
             self.assertTrue(all(value > 0 for value in rig.command))
 
-    def test_pickup_turn_missing_profile_target_faults_and_stop_is_latched(self):
-        for unused, entry in ENTRIES:
-            if entry is a_upper_test:
-                continue
+    def test_pickup_turn_missing_front_feedback_faults_and_stop_is_latched(self):
+        for entry, target in ((b_lower_test, 1), (b_upper_test, 4)):
             rig = RouteRig(entry, test_pickup_bay=1)
             self.enter_first_spur(rig)
             rig.line_end()
             rig.until(lambda: "TURN 180" in rig.controller.action.label)
             rig.feed("0011", core.TURN_180_TIMEOUT_MS // core.POLL_MS + 30)
-            self.assertIn("%d confirmed front contacts" % rig.controller.pickup_turn_contacts,
-                          rig.controller.terminal)
+            self.assertIn("%d confirmed front contacts" % target, rig.controller.terminal)
             self.assertEqual(rig.command, (0, 0))
             rig.feed("1111", 100)
             self.assertEqual(rig.command, (0, 0))
