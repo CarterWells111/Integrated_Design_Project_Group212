@@ -380,7 +380,7 @@ class LoadedUpperTimedTurnTests(unittest.TestCase):
                     self.assertEqual(rig.command, spin)
                     rig.feed(pattern)
                     self.assertIsNone(rig.controller.action)
-                    self.assertEqual(rig.controller.stage, rig.box_edge_stage())
+                    self.assertEqual(rig.controller.stage, "COUNT_DOWN_ROWS")
                     self.assertGreater(min(rig.command), 0)
 
     def test_b_upper_loaded_exit_searches_continuously_until_over_30_seconds(self):
@@ -400,14 +400,14 @@ class LoadedUpperTimedTurnTests(unittest.TestCase):
             with self.subTest(front=front):
                 rig = self.spinning(3)
                 rig.feed("1100", 165)  # Loss can also begin after the first forward command.
-                rig.feed("0000", 2100)
+                rig.feed("0010", 2100)  # Stay within the rack while searching.
                 search = rig.command
                 rig.feed(front)
                 self.assertNotEqual(rig.command, search)
-                rig.feed("0000", 1400)
+                rig.feed("0010", 1400)
                 self.assertEqual(rig.command, search)
                 self.assertIsNone(rig.controller.terminal)
-                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                rig.clear_upper_rack()
                 rig.feed("1111")
                 self.assertEqual(rig.controller.stage, "BOX_RETURN_CLEAR")
                 self.assertFalse(rig.controller.b_upper_exit_departure)
@@ -446,28 +446,25 @@ class HallSensorTests(unittest.TestCase):
         adc = FakeADC(1.9)
         hall = pc.HallSensor(adc)
         self.assertAlmostEqual(hall.calibrate(), 1.9, places=3)
-        for volts, expected in ((1.94, None), (1.86, None), (2.01, "N"), (1.79, "S"),
+        for volts, expected in ((1.939, None), (1.861, None), (2.01, "N"), (1.79, "S"),
                                 (2.5, "N"), (1.2, "S")):
             adc.volts = volts
             self.assertEqual(hall.classify()[0], expected, volts)
 
-    def test_lower_racks_use_rack_thresholds_in_both_directions(self):
-        for index, limit_mv, baseline, readings in (
-                (0, 50, 2.038, ((1.986, "S"), (1.985, "S"), (2.066, None))),
-                (2, 60, 1.984, ((1.908, "S"), (2.016, None))),
-                (2, 60, 2.039, ((1.986, None),))):  # B1L on the v62 run.
-            adc = FakeADC(baseline)
-            hall = pc.HallSensor(adc)
-            hall.calibrate()
-            threshold = polarity_rig(index, 1, "S").controller.hall_threshold()
-            self.assertEqual(threshold, limit_mv / 1000)
-            for volts, expected in readings:
-                adc.volts = volts
-                self.assertEqual(hall.classify(threshold)[0], expected, (index, volts))
-            for mv, expected in ((-limit_mv - 1, "S"), (-limit_mv + 1, None),
-                                 (limit_mv - 1, None), (limit_mv + 1, "N")):
-                adc.volts = baseline + mv / 1000
-                self.assertEqual(hall.classify(threshold)[0], expected, (index, mv))
+    def test_all_four_racks_use_the_same_40_mv_threshold(self):
+        baseline = 2.036
+        adc = FakeADC(baseline)
+        hall = pc.HallSensor(adc)
+        hall.calibrate()
+        for index in range(4):
+            with self.subTest(rack=index):
+                threshold = polarity_rig(index, 1, "S").controller.hall_threshold()
+                self.assertEqual(threshold, 0.040)
+                for mv, expected in ((-43, "S"), (-41, "S"), (-39, None),
+                                     (39, None), (41, "N"), (44, "N")):
+                    adc.volts = baseline + mv / 1000
+                    self.assertEqual(hall.classify(threshold)[0], expected, mv)
+                    self.assertEqual(hall.classify()[0], expected, mv)
 
     def test_classify_requires_calibration(self):
         with self.assertRaises(ValueError):
@@ -537,7 +534,7 @@ class UpperExitLineTests(unittest.TestCase):
         c = rig.controller
         c.stage, c.pickup_commanded = "SPUR_IN", True
         grip = core._GripThenMove(rig, "CLOSE", pc.common._UpperAExit, rig.now)
-        c._begin(grip, "TO_BOX_EDGE")
+        c._begin(grip, "COUNT_DOWN_ROWS")
         self.assertIs(grip.motion_factory, pc._UpperExit)
 
 
@@ -677,41 +674,74 @@ class UpperDescentSteerTests(unittest.TestCase):
 
 
 class DescentFromLogTests(unittest.TestCase):
-    def test_last_row_ignores_early_box_markers_then_accepts_a_fresh_crossing(self):
+    def test_rack_clear_gap_uses_either_side_and_accepts_crossing_at_deadline(self):
         for index in (1, 3):
-            for straddles_deadline in (False, True):
-                with self.subTest(index=index, straddles_deadline=straddles_deadline):
-                    rig = polarity_rig(index, 2, "S")
-                    c = rig.controller
-                    c._set_side("B")
-                    c.bay = 2
-                    rig.now = rig.PERIOD - 500
-                    c._stage("COUNT_DOWN_ROWS", rig.now)
-                    rig.row(route_common.opposite(c.spur_side))
-                    self.assertEqual(c.stage, "TO_BOX_EDGE")
-                    started = rig.now
-                    rig.now += 16 - core.POLL_MS
-                    rig.feed("1111")  # v62 accepted this same rack line as the box edge.
-                    self.assertEqual(c.stage, "TO_BOX_EDGE")
-                    self.assertGreater(min(rig.command), 0)
-                    rig.feed("1100", core.SIDE_CONFIRMATIONS)
-                    rig.now = (started + 2999 - core.POLL_MS) % rig.PERIOD
-                    rig.feed("1110" if straddles_deadline else "1100")
-                    self.assertEqual(c.stage, "TO_BOX_EDGE")
-                    rig.now = (started + 3000 - core.POLL_MS) % rig.PERIOD
-                    rig.feed("1111")  # Exactly 3 s: only a new line may count.
-                    if straddles_deadline:
-                        rig.feed("1111", 5)
-                        self.assertEqual(c.stage, "TO_BOX_EDGE")
-                        rig.feed("1100", core.SIDE_CONFIRMATIONS)
-                        rig.feed("1110")
-                        rig.feed("1101")
-                    self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
-                    self.assertIsNone(c.action)
-                    rig.feed("1100", core.SIDE_CONFIRMATIONS)
-                    self.assertEqual(c.stage, "TO_RAMP_BASE")
-                    rig.feed("0011")
-                    self.assertIn("Home base cross reached: pivot LEFT to outer aisle", rig.messages)
+            with self.subTest(index=index):
+                rig = polarity_rig(index, 2, "S")
+                c = rig.controller
+                c._set_side("B")
+                c.bay = 2
+                rig.now = rig.PERIOD - 500
+                c._stage("COUNT_DOWN_ROWS", rig.now)
+                rig.row(route_common.opposite(c.spur_side))
+                self.assertEqual(c.stage, "COUNT_DOWN_ROWS")
+                for marker in ("1110", "1101"):
+                    rig.feed("1100", 199)
+                    rig.feed(marker)
+                    self.assertEqual(c.stage, "COUNT_DOWN_ROWS")
+                rig.feed("1100", 200)
+                self.assertEqual(c.stage, "COUNT_DOWN_ROWS")
+                rig.feed("1110")  # The gap is exactly 2 s at this first side reading.
+                self.assertEqual(c.stage, "TO_BOX_EDGE")
+                rig.feed("1101")
+                self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
+                self.assertIsNone(c.action)
+                rig.feed("1100", core.SIDE_CONFIRMATIONS)
+                self.assertEqual(c.stage, "TO_RAMP_BASE")
+                rig.feed("0011")
+                self.assertIn("Home base cross reached: pivot LEFT to outer aisle", rig.messages)
+
+    def test_b5u_replay_accepts_box_edge_after_three_detected_rows(self):
+        rig = polarity_rig(3, 5, "S", free={"A": ["Loading 1"], "B": []})
+        c = rig.controller
+        c._set_side("A")
+        c.bay = 5
+        c._stage("COUNT_DOWN_ROWS", rig.now)
+        for _ in range(3):
+            rig.row("LEFT")
+            rig.feed("1100", 60)
+        rig.feed("1100", 724)  # About 7.84 s from the third row to the box edge.
+        self.assertEqual(c.stage, "TO_BOX_EDGE")
+        rig.feed("1011")
+        self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
+        rig.feed("1100", 80)
+        rig.feed("0000", 20)
+        rig.feed("0001", 10)
+        rig.feed("0011")
+        self.assertEqual(c.next_stage, "TO_OUTER_CORNER")
+        self.assertEqual(c.action.side, "RIGHT")
+        self.assertIsNone(c.terminal)
+
+    def test_first_bay_can_clear_the_rack_without_counting_any_rows(self):
+        for index in (1, 3):
+            with self.subTest(index=index):
+                rig = polarity_rig(index, 1, "N")
+                c = rig.controller
+                c._stage("COUNT_DOWN_ROWS", rig.now)
+                rig.feed("1100", 201)
+                self.assertEqual(c.stage, "TO_BOX_EDGE")
+                rig.feed("1111")
+                self.assertEqual(c.stage, "BOX_RETURN_CLEAR")
+                self.assertIsNone(c.action)
+
+    def test_loss_timer_is_preserved_across_the_rack_gap(self):
+        rig = polarity_rig(1, 1, "N")
+        c = rig.controller
+        c._stage("COUNT_DOWN_ROWS", rig.now)
+        rig.feed("0000", 201)
+        self.assertEqual(c.stage, "TO_BOX_EDGE")
+        self.assertIn("Front sensors off", rig.feed("0000", 300))
+        self.assertEqual(rig.command, (0, 0))
 
     def test_baseline_advances_500_ms_before_either_delivery_turn(self):
         for route, side in ((1, "B"), (3, "A")):
@@ -719,7 +749,8 @@ class DescentFromLogTests(unittest.TestCase):
                 rig = polarity_rig(route, 4, "S" if side == "B" else "N")
                 c = rig.controller
                 c._set_side(side)
-                c._stage("TO_BOX_EDGE", rig.now)
+                c._stage("COUNT_DOWN_ROWS", rig.now)
+                rig.clear_upper_rack()
                 rig.feed("1111")
                 rig.feed("1100", core.SIDE_CONFIRMATIONS)
                 rig.feed("0011")  # Confirm the second crossing and start the pivot action.
@@ -741,7 +772,8 @@ class BaselineLeftSearchTests(unittest.TestCase):
         rig = polarity_rig(route, 4, "S" if destination == "B" else "N")
         c = rig.controller
         c._set_side(destination)
-        c._stage("TO_BOX_EDGE", rig.now)
+        c._stage("COUNT_DOWN_ROWS", rig.now)
+        rig.clear_upper_rack()
         rig.feed("1111")
         rig.feed("1100", core.SIDE_CONFIRMATIONS)
         rig.feed("0011")
@@ -1429,22 +1461,6 @@ class RampClimbTests(unittest.TestCase):
         self.assertEqual(rig.command, (pc.POLARITY_RAMP_DUTY,) * 2)
 
 
-class UpperThresholdTests(unittest.TestCase):
-    def test_both_upper_racks_use_50_mv_in_both_directions(self):
-        adc = FakeADC(2.040)
-        hall = pc.HallSensor(adc)
-        hall.calibrate()
-        for index in (1, 3):
-            threshold = polarity_rig(index, 1, "N").controller.hall_threshold()
-            self.assertEqual(threshold, 0.050)
-            for voltage, expected in ((2.077, None), (2.089, None), (2.091, "N"),
-                                      (1.991, None), (1.989, "S"), (1.984, "S")):
-                adc.volts = voltage
-                self.assertEqual(hall.classify(threshold_v=threshold)[0], expected)
-        self.assertEqual(polarity_rig(0, 1, "N").controller.hall_threshold(), 0.050)
-        self.assertEqual(polarity_rig(2, 1, "S").controller.hall_threshold(), 0.060)
-
-
 class PolarityRouteTests(unittest.TestCase):
     def test_a_upper_ramp_approach_without_a_crossing_times_out(self):
         rig = polarity_rig(1, 1, "N")
@@ -1567,7 +1583,7 @@ class PolarityRouteTests(unittest.TestCase):
     def test_b1l_loading_4_entry_timeout_keeps_box(self):
         rig = self.b1l_loading_4_return()
         c = rig.controller
-        elapsed = rig.diff_ms(rig.now, c.loading_clear_since)
+        elapsed = rig.diff_ms(rig.now, c.rack_clear_since)
         self.assertGreater(elapsed, 0)  # Already clear during the exit pivot.
         self.assertLess(elapsed, 2000)
         rig.feed("1100", (2000 - elapsed) // core.POLL_MS - 1)
@@ -1799,7 +1815,7 @@ class LoadedPickupTurnTests(unittest.TestCase):
                 rig.feed("0000", core.PIVOT_STOP_MS // core.POLL_MS + 1)
                 self.assertLess(rig.command[0], 0)
                 self.assertGreater(rig.command[1], 0)
-                rig.exit_pivot_to(rig.box_edge_stage())
+                rig.exit_pivot_to("COUNT_DOWN_ROWS")
                 self.assertIn("UP", [event[1] for event in rig.servo])
 
     def test_upper_exit_square_up_after_long_reverse_turns_anyway(self):
@@ -1937,7 +1953,7 @@ class PickupAreaDutyTests(unittest.TestCase):
                     rig.turnaround()
                     rig.feed("1100")
                     rig.feed("1111")
-                    rig.pivot_to(rig.box_edge_stage() if c.upper else "COUNT_LOADING")
+                    rig.pivot_to("COUNT_DOWN_ROWS" if c.upper else "COUNT_LOADING")
                 self.assertEqual(rig.command, (0.60, 0.60))
 
 
@@ -1990,7 +2006,7 @@ class DropoffExitTests(unittest.TestCase):
         rig.until(lambda: "REVERSE" in c.action.label, bits=release_pattern)
         return rig
 
-    def test_loading_4_alone_backs_up_300_ms_before_release(self):
+    def test_all_loading_areas_back_up_300_ms_before_release(self):
         for area in ("Loading 1", "Loading 2", "Loading 3", "Loading 4"):
             with self.subTest(area=area):
                 rig = polarity_rig(3, 1, "S")
@@ -2000,29 +2016,30 @@ class DropoffExitTests(unittest.TestCase):
                 rig.feed("1100", core.DROPOFF_FORWARD_MS // core.POLL_MS - 1)
                 self.assertTrue(all(duty > 0 for duty in rig.command))
                 rig.feed("1101")
-                if area == "Loading 4":
-                    first_reverse = rig.now
-                    for _ in range(300 // core.POLL_MS):
-                        self.assertEqual(rig.command, (-core.REVERSE_DUTY, -core.REVERSE_DUTY))
-                        self.assertEqual(rig.servo, [])
-                        rig.feed("1101")
-                    self.assertEqual(rig.diff_ms(rig.now, first_reverse), 300)
+                first_reverse = rig.now
+                for _ in range(300 // core.POLL_MS):
+                    self.assertEqual(rig.command, (-core.REVERSE_DUTY, -core.REVERSE_DUTY))
+                    self.assertEqual(rig.servo, [])
+                    rig.feed("1101")
+                self.assertEqual(rig.diff_ms(rig.now, first_reverse), 300)
                 self.assertEqual(rig.command, (0, 0))
                 self.assertEqual(c.action.label, "GRIPPER OPEN")
                 rig.until(lambda: any(event[1] == "OPEN" for event in rig.servo))
                 self.assertEqual([event[1] for event in rig.servo], ["DOWN", "OPEN"])
                 self.assertEqual(rig.command, (0, 0))
 
-    def test_stop_during_loading_4_backoff_keeps_claw_closed(self):
-        rig = polarity_rig(3, 1, "S")
-        c = rig.controller
-        c.destination, c.pickup_commanded = "Loading 4", True
-        c._stage("LOADING_FORWARD", rig.now)
-        rig.until(lambda: all(duty < 0 for duty in rig.command))
-        c.stop("Stopped by button")
-        rig.feed("1100", 400 // core.POLL_MS)
-        self.assertEqual(rig.command, (0, 0))
-        self.assertEqual(rig.servo, [])
+    def test_stop_during_backoff_keeps_claw_closed(self):
+        for area in ("Loading 1", "Loading 2", "Loading 3", "Loading 4"):
+            with self.subTest(area=area):
+                rig = polarity_rig(3, 1, "S")
+                c = rig.controller
+                c.destination, c.pickup_commanded = area, True
+                c._stage("LOADING_FORWARD", rig.now)
+                rig.until(lambda: all(duty < 0 for duty in rig.command))
+                c.stop("Stopped by button")
+                rig.feed("1100", 400 // core.POLL_MS)
+                self.assertEqual(rig.command, (0, 0))
+                self.assertEqual(rig.servo, [])
 
     def test_loading_4_ignores_held_marker_until_it_clears_and_returns(self):
         rig = self.ready_to_reverse(2, "S", "1101", bay=1, free={"A": [], "B": ["Loading 4"]})

@@ -23,13 +23,12 @@ except ImportError:
     import first_competition as mission_module
 
 core = common.core
-POLARITY_REVISION = "polarity-competition-v66"
+POLARITY_REVISION = "polarity-competition-v68"
 
 # DRV5055 Hall sensor on GP26 (ADC0, header pin 31). About 1.9 V with no magnet;
 # north raises the voltage, south lowers it.
 HALL_GPIO = 26
-HALL_THRESHOLD_V = 0.050
-HALL_THRESHOLD_UPPER_V = 0.050
+HALL_THRESHOLD_V = 0.040
 # Upper racks: past the bay line end the fronts soon see the loading-bay surface, so
 # the dark gap is short. Take the first dark reading as the line end (26 Nov).
 UPPER_SPUR_END_CONFIRMATIONS = 1
@@ -46,13 +45,6 @@ UPPER_SPUR_MIN_MS = 400
 # lights within this many readings of the other (the robot comes off the ramp at an
 # angle, so both sides are rarely on together; 26 Nov).
 DESCENT_PAIR_WINDOW_SAMPLES = core.MAIN_LINE_PAIR_WINDOW_MS // core.POLL_MS
-# Coming down the ramp the line crosses the start box's top edge, then reaches the
-# bottom line through the middle of the box, where it turns. Turning at the first
-# crossing followed the box edge instead (26 Nov), so keep the two-crossing sequence.
-DESCENT_TURN_AT_FIRST_CROSSING = False
-# On direct descent from bay 1 there are no return rows to count. The box edge
-# may already be under the side sensors when that descent starts.
-BOX_EDGE_COUNTS_IN_PROGRESS = True
 # After the home pivot the robot is still inside the start box: cross the box's side
 # edge again before looking for the outer corner (26 Nov: it turned left too early).
 EXIT_BOX_EDGE_BEFORE_CORNER = True
@@ -546,7 +538,7 @@ class PolarityMixin:
         if self.upper and self.stage == "TO_RAMP_BASE" and next_stage == "TO_OUTER_CORNER":
             action.axle_ms = 500  # Advance onto the box baseline before either delivery turn.
         elif (self.upper and self.stage == "SPUR_EXIT" and self.pickup_commanded
-                and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
+                and next_stage == "COUNT_DOWN_ROWS"):
             action = _ExtraTurn(action, UPPER_PICKUP_EXIT_EXTRA_MS)
         elif (self.upper and self.profile["rack"] == "B" and self.stage == "SPUR_IN"
               and self.pickup_commanded and next_stage == "SPUR_EXIT"):
@@ -557,9 +549,9 @@ class PolarityMixin:
                 node = getattr(node, "action", None) or getattr(node, "then", None)
             if node is not None:
                 node.motion_factory = lambda started: _UpperExit(started, mirrored_right_boost=0.10)
-                next_stage = "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE"
+                next_stage = "COUNT_DOWN_ROWS"
         elif (self.upper and self.profile["rack"] == "A" and self.stage == "SPUR_IN"
-              and self.pickup_commanded and next_stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE")):
+              and self.pickup_commanded and next_stage == "COUNT_DOWN_ROWS"):
             # A-upper exit: grip, reverse to the centre line, advance, pivot LEFT.
             grip = getattr(action, "then", action)  # Unwrap a forward approach.
             if getattr(grip, "motion_factory", None) is common._UpperAExit:
@@ -628,9 +620,7 @@ class PolarityMixin:
             self.crossing = _PairCrossingGate()
 
     def hall_threshold(self):
-        if self.upper:
-            return HALL_THRESHOLD_UPPER_V
-        return self.profile.get("hall_threshold_v", HALL_THRESHOLD_V)
+        return HALL_THRESHOLD_V
 
     def _at_spur_end(self, now):
         self._hall_status("triggered; awaiting reading")
@@ -671,9 +661,7 @@ class PolarityMixin:
         self.baseline_left_search_ms = (0 if self.upper and self.stage == "TO_RAMP_BASE"
                                         and stage == "TO_OUTER_CORNER" and self.outer_inward == "LEFT" else None)
         self.b_upper_exit_departure = (self.stage == "SPUR_IN" and self.profile["name"] == "B upper"
-                                       and self.pickup_commanded and stage in ("COUNT_DOWN_ROWS", "TO_BOX_EDGE"))
-        if stage == "TO_BOX_EDGE" and DESCENT_TURN_AT_FIRST_CROSSING:
-            stage = "TO_RAMP_BASE"  # Turn at the first crossing on the way down.
+                                       and self.pickup_commanded and stage == "COUNT_DOWN_ROWS")
         if stage == "SPUR_IN" and self.hall is not None:
             self._hall_status("entered; awaiting line end")
         if stage == "COUNT_LOADING":
@@ -695,8 +683,6 @@ class PolarityMixin:
         if stage == "TO_FINISH":
             self.marker_samples = 0
             self.marker_seen_at = None
-        if self.upper and stage == "TO_BOX_EDGE" and BOX_EDGE_COUNTS_IN_PROGRESS and not self.box_edge_after_count:
-            self.crossing.armed = True  # Side sensors on now = the box edge.
 
     def _leg_timed_out(self, pattern, now):
         if self.baseline_left_search_ms is None:
@@ -735,6 +721,8 @@ class PolarityMixin:
     def _follow(self, pattern, now):
         if self.baseline_left_search_ms is not None and not (pattern[0] or pattern[1]):
             return self._search_b_baseline(now)
+        if self.b_upper_exit_departure and not (pattern[0] or pattern[1]):
+            return self._resume_forward(pattern, now)
         stage = self.stage
         if self.green_ramp_departure and (stage in RAMP_CLIMB_STAGES or stage == "COUNT_FIRST"):
             if not (pattern[0] or pattern[1]):
@@ -875,9 +863,7 @@ class PolarityMixin:
             if self.b_upper_exit_departure and self.action is None:
                 if self.branch.count:
                     self.b_upper_exit_departure = False  # First return row confirmed.
-                elif not (pattern[0] or pattern[1]):
-                    return self._resume_forward(pattern, now)
-                else:
+                elif pattern[0] or pattern[1]:
                     self.lost_since = None
         if (self.stage == "TO_FINISH" and not self.finish_seen and self.action is None
                 and self.terminal is None and len(pattern) == 4

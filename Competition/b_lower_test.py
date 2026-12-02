@@ -10,12 +10,10 @@ PICKUP_TURN_CONTACTS = 3
 UNLOAD_SIDE = "RIGHT"
 LEG_TIMEOUT_MS = 60000
 RAMP_FOLLOW_DUTY = 0.60  # Unused by this lower-level route.
-PROFILE = {"name": "B lower", "rack": "B", "level": "L", "destination": "Loading 3",
-           "hall_threshold_v": 0.060}
+PROFILE = {"name": "B lower", "rack": "B", "level": "L", "destination": "Loading 3"}
 
 
 class CompetitionController(common.RouteController):
-    loading_gap_ms = 2000
     loading_branches_after_gap = {"Loading 4": 1, "Loading 3": 2}
     _pickup_turn_target = PICKUP_TURN_CONTACTS
     spur_min_ms_by_bay = {2: 600}  # The B2L line ended after about 0.8 s on the track.
