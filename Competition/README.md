@@ -51,8 +51,8 @@ provisional settings below. Stopping the wheels retains the last servo command.
 only a planning layer; every manoeuvre is the existing route code.
 
 - DRV5055 Hall sensor on GP26 (ADC0, pin 31). The no-magnet level is measured at
-  start with boxes clear of the sensor. Both upper racks and A lower use 50 mV. B
-  lower uses 60 mV. A rise reaching the threshold is north, a fall is south.
+  start with boxes clear of the sensor. All four racks use +/-40 mV relative to that
+  baseline. A rise of 40 mV or more is north. A fall of 40 mV or more is south.
 - Racks run in the usual order (A lower, A upper, B lower, B upper). At each bay end
   the robot drives 0.2 s further in (`HALL_APPROACH_MS`), reads the sensor, backs up the
   same 0.2 s, then picks up at the first magnet or moves on to the next bay.
@@ -66,7 +66,8 @@ only a planning layer; every manoeuvre is the existing route code.
   Starting at the rack exit line, either side sensor seeing a line resets the
   timer. After both sides stay clear for 2 s, the next right-only branch with a
   front sensor on the line is Loading 4. The following right branch is Loading 3.
-- At Loading 4, reverse straight for 300 ms before lowering and opening the gripper.
+- At all four loading areas, reverse straight for 300 ms with the claw closed before
+  lowering and opening the gripper.
 - After release, reverse straight until either side sensor is high for three
   consecutive readings. If either side is already high when reversing starts,
   first wait for three consecutive readings with both sides clear. The four-second
@@ -152,13 +153,14 @@ Further polarity-mission changes from the 26 November vehicle runs:
   from the home pivot straight up the ramp (`FROM_RAMP_ROUND`); other rounds reverse
   into the box at `1111` first. Upper rounds wait `RAMP_WAIT_MS` (5 s) before the ramp.
 - B lower mirrors A lower: bay entry biased left, bay-link advance +100 ms.
-- Upper racks: Hall threshold 0.050 V (`HALL_THRESHOLD_UPPER_V`); bay end on the first
+- Upper racks: bay end on the first
   dark reading, or front-right alone for 3 s (`UPPER_RIGHT_ONLY_END_MS`); after a pickup
   (A and mirrored B) and for an empty rack, reverse to the centre line, advance, and pivot
   skipping the adjacent line (`AU_EXIT_LINE = 2`) plus 150 ms. The empty-rack exit replaces
   the lower-rack 180 turn, which spun 360 on the upper crossroads.
-- Upper descent: box-edge and baseline crossings count when each side sensor lights within
-  300 ms of the other (`_PairCrossingGate`). At the baseline, drive forward for
+- Upper descent: after the return turn, both sides must stay clear for 2 s to leave the rack.
+  The first fresh crossing is the start-box edge. The second is the baseline. Each crossing
+  requires the two side sensors to light within 300 ms of each other (`_PairCrossingGate`). At the baseline, drive forward for
   500 ms and pause for 150 ms before turning towards the selected loading aisle.
 - Ramp climb at 1.0 (`RAMP_CLIMB_DUTY`) and main-aisle following at 1.0
   (`POLARITY_MAIN_DUTY`), wheels capped at 1.0; timed manoeuvres keep their tuned speeds.

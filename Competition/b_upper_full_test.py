@@ -1612,9 +1612,9 @@ class BothSidesGate:
 
 AU1_LOCK_MS = 5000
 
-BOX_EDGE_IGNORE_AFTER_ROW_MS = 3000
+RACK_CLEAR_GAP_MS = 2000
 
-LOADING_4_BACKOFF_MS = 300
+DROPOFF_BACKOFF_MS = 300
 
 UPPER_PICKUP_REVERSE_MS = 1000
 
@@ -1663,7 +1663,7 @@ class RouteController(lower.CompetitionController):
         self.profile = dict(profile)
         self.waiting_for_loading_gap = False
         self.loading_backoff_started = None
-        self.box_edge_after_count = False
+        self.rack_clear_since = None
         self.pickup_turn_contacts = self.profile.get("pickup_turn_contacts", lower.AL_PICKUP_TURN_CONTACTS)
         if type(self.pickup_turn_contacts) is not int or self.pickup_turn_contacts < 1:
             raise ValueError("Pickup turn contacts must be a positive integer")
@@ -1696,7 +1696,8 @@ class RouteController(lower.CompetitionController):
         self.crossing = BothSidesGate()
 
     def _stage(self, stage, now):
-        self.box_edge_after_count = self.stage == "COUNT_DOWN_ROWS" and stage in ("TO_BOX_EDGE", "TO_RAMP_BASE")
+        if stage == "COUNT_DOWN_ROWS":
+            self.rack_clear_since = None
         self.stage = stage
         self._reset(now)
         self.output("STAGE %s | %s | %s" % (stage, self.slots[self.bay - 1], self.destination))
@@ -1752,15 +1753,16 @@ class RouteController(lower.CompetitionController):
         self.output("Ramp heading confirmed: follow for 5 seconds before accepting the first fresh AU1 row")
         return self._follow(pattern, now)
 
-    def _track_loading_gap(self, pattern, now):
-        if (self.loading_clear_since is not None
-                and self.clock.diff_ms(now, self.loading_clear_since) >= self.loading_gap_ms):
-            self.waiting_for_loading_gap = False
-            self.output("B lower rack cleared: next RIGHT branch is Loading 4")
-        elif pattern[2] or pattern[3]:
-            self.loading_clear_since = None
-        elif self.loading_clear_since is None:
-            self.loading_clear_since = now
+    def _rack_gap_elapsed(self, pattern, now):
+        # At the deadline a new side reading belongs to the course beyond the rack.
+        if (self.rack_clear_since is not None
+                and self.clock.diff_ms(now, self.rack_clear_since) >= RACK_CLEAR_GAP_MS):
+            return True
+        if pattern[2] or pattern[3]:
+            self.rack_clear_since = None
+        elif self.rack_clear_since is None:
+            self.rack_clear_since = now
+        return False
 
     def _loading_branch_count(self):
         if self.destination in self.loading_branches_after_gap:
@@ -1794,7 +1796,7 @@ class RouteController(lower.CompetitionController):
             if self.bay != 6 and core.PICKUP_END_FORWARD_MS > 0:
                 action = core._ForwardThen(core.PICKUP_END_FORWARD_MS, action, now)
             if au_exit:
-                self._begin(action, "COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE")
+                self._begin(action, "COUNT_DOWN_ROWS")
                 return None
         elif self.bay < 6:
             self.next_bay = self.bay + 1
@@ -1871,8 +1873,9 @@ class RouteController(lower.CompetitionController):
         if self.stage == "READY":
             return self.stop("Explicit start required; stopped")
         now = self.clock.now_ms()
-        if self.waiting_for_loading_gap:
-            self._track_loading_gap(pattern, now)
+        if self.waiting_for_loading_gap and self._rack_gap_elapsed(pattern, now):
+            self.waiting_for_loading_gap = False
+            self.output("B lower rack cleared: next RIGHT branch is Loading 4")
         if self.action is not None:
             result = self.action.step(self.drive, self.clock, now, pattern, self.output)
             if result == "DONE":
@@ -1880,8 +1883,8 @@ class RouteController(lower.CompetitionController):
                 if self.next_bay is not None:
                     self.bay = self.next_bay
                     self.next_bay = None
-                au_exit_done = (self.stage == "SPUR_IN" and self.next_stage in
-                                ("TO_BOX_EDGE", "COUNT_DOWN_ROWS") and self.pickup_commanded)
+                au_exit_done = (self.stage == "SPUR_IN" and self.next_stage == "COUNT_DOWN_ROWS"
+                                and self.pickup_commanded)
                 if self.stage == "LOADING_FORWARD":
                     self.dropoff_commanded = self.pickup_commanded
                 self._stage(self.next_stage, now)
@@ -1898,6 +1901,18 @@ class RouteController(lower.CompetitionController):
         if self._leg_timed_out(pattern, now):
             return self.stop(self.stage + " stage timed out; stopped")
         fl, fr, left, right = pattern
+        if self.stage == "COUNT_DOWN_ROWS":
+            if not self._rack_gap_elapsed(pattern, now):
+                side = opposite(self.spur_side)
+                if self.branch.observe(pattern, side):
+                    self.output("%s branch %d | COUNT_DOWN_ROWS" % (side, self.branch.count))
+                return self._follow(pattern, now)
+            lost_since = self.lost_since
+            self._stage("TO_BOX_EDGE", now)
+            self.lost_since = lost_since
+            self.crossing.armed = True  # The gap already established fresh clearance.
+            self.output("Upper rack cleared for %d ms: start descent and look for the box edge"
+                        % RACK_CLEAR_GAP_MS)
         if self.stage == "AU1_LOCK":
             if self.clock.diff_ms(now, self.stage_started) < AU1_LOCK_MS:
                 self.start_clear_samples = (self.start_clear_samples + 1
@@ -1916,11 +1931,6 @@ class RouteController(lower.CompetitionController):
                 self.crossing.armed = True
                 self.branch.armed = True
         elif self.stage in ("BOX_EXIT_CROSS", "TO_BOX_EDGE", "TO_RAMP_BASE"):
-            if self.box_edge_after_count and self.clock.diff_ms(now, self.stage_started) < BOX_EDGE_IGNORE_AFTER_ROW_MS:
-                if left or right:
-                    self.crossing.armed = False  # A line starting inside the window has to clear.
-                self.crossing.observe(pattern)  # Stable clearance can arm the next fresh crossing.
-                return self._follow(pattern, now)
             crossed = (self._observe_start_sides(pattern) if self.stage == "BOX_EXIT_CROSS"
                        else self.crossing.observe(pattern))
             if crossed:
@@ -1954,14 +1964,11 @@ class RouteController(lower.CompetitionController):
                 self.output("Corner: pivoting " + side)
                 self._begin(self._pivot(side, now), target)
                 return None
-        elif self.stage in ("COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING", "COUNT_DOWN_ROWS",
-                            "COUNT_OUTER_LOADING"):
+        elif self.stage in ("COUNT_FIRST", "COUNT_NEXT", "COUNT_LOADING", "COUNT_OUTER_LOADING"):
             if self.stage in ("COUNT_FIRST", "COUNT_NEXT"):
                 side = self.spur_side
                 target = self.first_bay_branches if self.stage == "COUNT_FIRST" else 1
                 next_stage = "SPUR_IN"
-            elif self.stage == "COUNT_DOWN_ROWS":
-                side, target, next_stage = opposite(self.spur_side), self.bay - 1, "TO_BOX_EDGE"
             elif self.stage == "COUNT_LOADING":
                 if self.waiting_for_loading_gap:
                     return self._follow(pattern, now)
@@ -1975,14 +1982,10 @@ class RouteController(lower.CompetitionController):
             if self.branch.observe(pattern, side):
                 self.output("%s branch %d/%d | %s" % (side, self.branch.count, target, self.stage))
                 if self.branch.count == target:
-                    if next_stage == "TO_BOX_EDGE":
-                        self.output("Upper row 1 passed: ignore box crossings for %d ms" % BOX_EDGE_IGNORE_AFTER_ROW_MS)
-                        self._stage("TO_BOX_EDGE", now)
-                    else:
-                        name = self.slots[self.bay - 1] if next_stage == "SPUR_IN" else self.destination
-                        self.output("Pivoting %s into %s" % (side, name))
-                        self._begin(self._pivot(side, now, bay=next_stage == "SPUR_IN"), next_stage)
-                        return None
+                    name = self.slots[self.bay - 1] if next_stage == "SPUR_IN" else self.destination
+                    self.output("Pivoting %s into %s" % (side, name))
+                    self._begin(self._pivot(side, now, bay=next_stage == "SPUR_IN"), next_stage)
+                    return None
         elif self.stage == "SPUR_IN":
             ended = self._observe_spur_end(pattern, now)
             if ended is not None:
@@ -1993,9 +1996,9 @@ class RouteController(lower.CompetitionController):
             if self._observe_spur_exit(pattern, now):
                 if self.pickup_commanded or self.bay == 6:
                     side = opposite(self.spur_side)
-                    next_stage = ("COUNT_DOWN_ROWS" if self.bay > 1 else "TO_BOX_EDGE") if self.upper else "COUNT_LOADING"
+                    next_stage = "COUNT_DOWN_ROWS" if self.upper else "COUNT_LOADING"
                     if self.destination in self.loading_branches_after_gap:
-                        self.loading_clear_since = None
+                        self.rack_clear_since = None
                         self.waiting_for_loading_gap = True
                     self.output("%s exit: %s towards %s" % (self.slots[self.bay - 1], side, self.destination))
                 else:
@@ -2008,11 +2011,12 @@ class RouteController(lower.CompetitionController):
             if self.clock.diff_ms(now, self.stage_started) < core.DROPOFF_FORWARD_MS:
                 self.drive.write(core.FOLLOW_DUTY, core.RIGHT_FOLLOW_DUTY)
                 return None
-            if self.destination == "Loading 4" and self.pickup_commanded:
+            if self.pickup_commanded:
                 if self.loading_backoff_started is None:
                     self.loading_backoff_started = now
-                    self.output("Loading 4: backing up for %d ms before release" % LOADING_4_BACKOFF_MS)
-                if self.clock.diff_ms(now, self.loading_backoff_started) < LOADING_4_BACKOFF_MS:
+                    self.output("%s: backing up for %d ms before release"
+                                % (self.destination, DROPOFF_BACKOFF_MS))
+                if self.clock.diff_ms(now, self.loading_backoff_started) < DROPOFF_BACKOFF_MS:
                     self.drive.write(-core.REVERSE_DUTY, -core.REVERSE_DUTY)
                     return None
             side, next_stage = self._dropoff_departure()
@@ -2033,7 +2037,7 @@ class RouteController(lower.CompetitionController):
                 self.finish_samples = 0
         return self._follow(pattern, now)
 common = _BundleNamespace()
-for _bundle_name in ('core', 'COMMON_REVISION', 'opposite', 'BranchCounter', 'BothSidesGate', 'AU1_LOCK_MS', 'BOX_EDGE_IGNORE_AFTER_ROW_MS', 'LOADING_4_BACKOFF_MS', 'UPPER_PICKUP_REVERSE_MS', 'AU_EXIT_FORWARD_MS', '_UpperAExit', 'RouteController'):
+for _bundle_name in ('core', 'COMMON_REVISION', 'opposite', 'BranchCounter', 'BothSidesGate', 'AU1_LOCK_MS', 'RACK_CLEAR_GAP_MS', 'DROPOFF_BACKOFF_MS', 'UPPER_PICKUP_REVERSE_MS', 'AU_EXIT_FORWARD_MS', '_UpperAExit', 'RouteController'):
     if _bundle_name in globals():
         setattr(common, _bundle_name, globals()[_bundle_name])
 

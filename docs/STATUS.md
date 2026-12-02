@@ -253,6 +253,36 @@ Loading 3 and 4 occupied selected A4U for Loading 2 and B3U for Loading 1.
 All nine installed files matched the kit and the Pico returned to GP22 standby.
 Physical timing and placement await a track run.
 
+## Upper-rack descent from the side-sensor gap (2 December 2026)
+
+Full competition v67 uses the same two-second side-sensor clearance as the B lower return.
+Either side seeing a line restarts the clearance timer. Rack rows are logged without a
+target count. After the gap, the first fresh paired crossing is the start-box edge.
+The second crossing is the baseline and starts the turn into the chosen loading aisle.
+This also applies to first-bay and empty-rack returns. A continuous front-line loss still
+uses the original stop timer.
+
+A replay of the v66 B5U trace with three observed rows followed by the 7.84 s gap
+accepted the box edge and the next baseline crossing. The desktop suite passed all
+522 tests, the four generated routes matched their sources, and the simulation
+completed with two deliveries. All nine Pico 2 files matched the v67 package on
+SHA-256 readback. A soft reboot reached GP22 standby. Physical confirmation of the
+revised descent is pending.
+
+## Shared dropoff backoff and Hall threshold (2 December 2026)
+
+Full competition v68 backs straight for 300 ms at Loading 1 through 4 before
+tilting down and opening a loaded claw. All four racks classify a change of
++40 mV or more as north and -40 mV or less as south, relative to the calibrated
+start baseline.
+
+All 521 desktop tests passed, including the four backoff timings, stop during
+backoff, and positive and negative Hall readings around the new threshold.
+The four generated routes matched their sources and the simulation completed
+with two deliveries. All nine Pico 2 files matched the v68 package on SHA-256
+readback and the board rebooted to GP22 standby. Physical placement and detection
+with the new threshold are pending track verification.
+
 ## Polarity mission vehicle tuning, runs of 30 November 2026
 
 Changes from full-mission runs, each traced from the saved route logs:
